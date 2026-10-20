@@ -1,4 +1,6 @@
-# Agentic Identity Security Lab
+# Agentic Patrol
+
+An Agentic Identity Security Platform
 
 This lab provides a reusable, read-only Microsoft Graph user inventory, a
 deterministic identity-security rule, and a standalone AI Identity Investigator.
