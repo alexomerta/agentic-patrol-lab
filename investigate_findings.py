@@ -1,4 +1,4 @@
-"""Standalone CLI for tool-less AI investigation of detector JSON findings."""
+"""Standalone CLI for read-only AI investigation of detector JSON findings."""
 
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ def print_investigation_report(reports: Sequence[InvestigationReport], *, mode: 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Investigate structured identity findings with one tool-less AI agent."
+        description="Investigate structured identity findings with one read-only AI agent."
     )
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument(

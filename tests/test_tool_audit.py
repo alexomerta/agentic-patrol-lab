@@ -74,6 +74,27 @@ class ToolAuditTests(unittest.TestCase):
         self.assertFalse(event.graph_request_performed)
         self.assertEqual(event.timestamp_utc, "2026-10-26T19:05:00Z")
 
+    def test_group_tool_audit_contains_no_group_or_identity_data(self) -> None:
+        event = build_tool_audit_event(
+            tool_name="get_entra_group_memberships",
+            retrieval_status="permission_denied",
+            from_cache=False,
+            clock=lambda: TEST_TIME,
+        )
+
+        serialized = event.model_dump_json()
+
+        self.assertEqual(event.tool_name, "get_entra_group_memberships")
+        self.assertEqual(event.retrieval_status, "permission_denied")
+        self.assertTrue(event.graph_request_performed)
+        for forbidden in (
+            "jdoe@example.test",
+            "Security Readers",
+            "group-object-id",
+            "raw Graph exception",
+        ):
+            self.assertNotIn(forbidden, serialized)
+
 
 if __name__ == "__main__":
     unittest.main()

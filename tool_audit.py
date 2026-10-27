@@ -13,6 +13,10 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 AUDIT_LOGGER_NAME = "agentic_patrol.tool_audit"
 _AUDIT_HANDLER_MARKER = "_agentic_patrol_audit_handler"
+ToolName = Literal["get_entra_user_status", "get_entra_group_memberships"]
+RetrievalStatus = Literal[
+    "retrieved", "not_found", "permission_denied", "failed", "truncated"
+]
 
 
 class ToolExecutionAuditEvent(BaseModel):
@@ -21,8 +25,8 @@ class ToolExecutionAuditEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     event_type: Literal["tool_invocation"] = "tool_invocation"
-    tool_name: Literal["get_entra_user_status"] = "get_entra_user_status"
-    retrieval_status: Literal["retrieved", "not_found", "failed"]
+    tool_name: ToolName
+    retrieval_status: RetrievalStatus
     timestamp_utc: str
     from_cache: bool
     graph_request_performed: bool
@@ -41,7 +45,8 @@ AuditSink = Callable[[ToolExecutionAuditEvent], None]
 
 def build_tool_audit_event(
     *,
-    retrieval_status: Literal["retrieved", "not_found", "failed"],
+    tool_name: ToolName = "get_entra_user_status",
+    retrieval_status: RetrievalStatus,
     from_cache: bool,
     clock: Callable[[], datetime] | None = None,
 ) -> ToolExecutionAuditEvent:
@@ -51,6 +56,7 @@ def build_tool_audit_event(
         raise ValueError("Audit clock must return a timezone-aware datetime.")
     timestamp = now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     return ToolExecutionAuditEvent(
+        tool_name=tool_name,
         retrieval_status=retrieval_status,
         timestamp_utc=timestamp,
         from_cache=from_cache,
