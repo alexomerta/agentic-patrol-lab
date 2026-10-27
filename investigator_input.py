@@ -9,6 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+from identity_detection import (
+    CONFIRMED_RULE_MATCH,
+    LEGACY_CONFIRMED_VIOLATION,
+)
 from mock_sailpoint import MOCK_SOURCE_NAME
 
 
@@ -44,10 +48,10 @@ class InvestigatorFinding:
     reason: str
 
     def to_model_dict(self) -> dict[str, Any]:
+        """Return evidence needed for reasoning, excluding local identity PII."""
         return {
             "finding_id": self.finding_id,
             "rule_id": self.rule_id,
-            "identity": dict(self.identity),
             "source": self.source,
             "target": self.target,
             "observed_states": dict(self.observed_states),
@@ -104,10 +108,11 @@ def synthetic_demo_document() -> dict[str, Any]:
                     "entra_match_count": 1,
                 },
                 "severity": "high",
-                "classification": "confirmed violation",
+                "classification": CONFIRMED_RULE_MATCH,
                 "detected_at": "2026-10-19T16:30:00Z",
                 "reason": (
-                    "A terminated identity has an enabled Microsoft Entra account."
+                    "The MOCK SailPoint lifecycle state is terminated and the "
+                    "matched Microsoft Entra account is enabled."
                 ),
             }
         ],
@@ -142,6 +147,12 @@ def _parse_finding(value: Any, index: int) -> InvestigatorFinding:
         "entra_account_enabled": states_value.get("entra_account_enabled"),
         "entra_match_count": states_value.get("entra_match_count"),
     }
+    raw_classification = _required_string(value, "classification", index)
+    classification = (
+        CONFIRMED_RULE_MATCH
+        if raw_classification == LEGACY_CONFIRMED_VIOLATION
+        else raw_classification
+    )
     minimized = {
         "rule_id": rule_id,
         "identity": identity,
@@ -149,11 +160,15 @@ def _parse_finding(value: Any, index: int) -> InvestigatorFinding:
         "target": _required_string(value, "target", index),
         "observed_states": observed_states,
         "severity": _required_string(value, "severity", index),
-        "classification": _required_string(value, "classification", index),
+        "classification": classification,
         "detected_at": _required_string(value, "detected_at", index),
         "reason": _required_string(value, "reason", index),
     }
-    canonical = json.dumps(minimized, sort_keys=True, separators=(",", ":"))
+    canonical_input = dict(minimized)
+    # Keep IDs stable when loading an existing legacy finding while presenting the
+    # normalized classification to the model.
+    canonical_input["classification"] = raw_classification
+    canonical = json.dumps(canonical_input, sort_keys=True, separators=(",", ":"))
     finding_id = f"{rule_id}-{hashlib.sha256(canonical.encode()).hexdigest()[:12]}"
     return InvestigatorFinding(finding_id=finding_id, **minimized)
 

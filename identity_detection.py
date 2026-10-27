@@ -14,7 +14,10 @@ from mock_sailpoint import SailPointIdentity
 
 RULE_ID = "AISL-ENTRA-001"
 TARGET_NAME = "Microsoft Entra ID"
-CONFIRMED_VIOLATION = "confirmed violation"
+CONFIRMED_RULE_MATCH = "confirmed_rule_match"
+LEGACY_CONFIRMED_VIOLATION = "confirmed violation"
+# Preserve the old import name while making newly emitted findings unambiguous.
+CONFIRMED_VIOLATION = CONFIRMED_RULE_MATCH
 NEEDS_INVESTIGATION = "needs investigation"
 
 
@@ -118,8 +121,11 @@ def detect_lifecycle_state_risks(
                     matches,
                     detected_at,
                     severity="high",
-                    classification=CONFIRMED_VIOLATION,
-                    reason="A terminated identity has an enabled Microsoft Entra account.",
+                    classification=CONFIRMED_RULE_MATCH,
+                    reason=(
+                        "The MOCK SailPoint lifecycle state is terminated and the "
+                        "matched Microsoft Entra account is enabled."
+                    ),
                 )
             )
         elif matches[0].account_enabled is None:

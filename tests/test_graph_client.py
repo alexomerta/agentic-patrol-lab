@@ -18,6 +18,42 @@ def _response(payload: object, *, status_code: int = 200) -> Mock:
 
 
 class GraphClientTests(unittest.TestCase):
+    def test_get_user_by_upn_uses_encoded_path_and_minimal_fields(self) -> None:
+        session = Mock()
+        session.get.return_value = _response(
+            {
+                "userPrincipalName": "john+lab@example.test",
+                "accountEnabled": True,
+            }
+        )
+
+        user = GraphClient("test-token", timeout=4, session=session).get_user_by_upn(
+            "john+lab@example.test"
+        )
+
+        self.assertIsNotNone(user)
+        self.assertIs(user.account_enabled, True)
+        call = session.get.call_args
+        self.assertEqual(
+            call.args[0],
+            "https://graph.microsoft.com/v1.0/users/john%2Blab%40example.test",
+        )
+        self.assertEqual(
+            call.kwargs["params"],
+            {"$select": "userPrincipalName,accountEnabled"},
+        )
+        self.assertEqual(call.kwargs["timeout"], 4)
+
+    def test_get_user_by_upn_returns_none_for_not_found(self) -> None:
+        session = Mock()
+        session.get.return_value = _response({}, status_code=404)
+
+        user = GraphClient("test-token", session=session).get_user_by_upn(
+            "missing@example.test"
+        )
+
+        self.assertIsNone(user)
+
     def test_list_users_follows_pagination_and_selects_required_fields(self) -> None:
         next_link = "https://graph.microsoft.com/v1.0/users?$skiptoken=next-page"
         session = Mock()

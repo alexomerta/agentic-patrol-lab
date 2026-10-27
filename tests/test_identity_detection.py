@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from graph_client import GraphUser
 from identity_detection import (
-    CONFIRMED_VIOLATION,
+    CONFIRMED_RULE_MATCH,
     DetectionFinding,
     NEEDS_INVESTIGATION,
     RULE_ID,
@@ -60,7 +60,9 @@ class LifecycleDetectionTests(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         finding = findings[0]
         self.assertEqual(finding.rule_id, RULE_ID)
-        self.assertEqual(finding.classification, CONFIRMED_VIOLATION)
+        self.assertEqual(finding.classification, CONFIRMED_RULE_MATCH)
+        self.assertEqual(finding.classification, "confirmed_rule_match")
+        self.assertIn("MOCK SailPoint", finding.reason)
         self.assertEqual(finding.severity, "high")
         self.assertEqual(finding.identity["display_name"], "John Doe")
         self.assertEqual(finding.source, MOCK_SOURCE_NAME)

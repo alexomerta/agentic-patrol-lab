@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Mapping
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 
@@ -17,6 +17,7 @@ USER_FIELDS = (
     "accountEnabled",
     "department",
 )
+USER_STATUS_FIELDS = ("userPrincipalName", "accountEnabled")
 
 
 class GraphRequestError(RuntimeError):
@@ -82,6 +83,8 @@ class GraphClient:
             visited_urls.add(url)
 
             payload = self._get_json(url, params=params)
+            if payload is None:  # The collection endpoint never allows a 404 result.
+                raise GraphRequestError("Microsoft Graph user inventory was not found.")
             params = None  # @odata.nextLink already contains the query parameters.
 
             page_users = payload.get("value")
@@ -102,9 +105,26 @@ class GraphClient:
 
         return users
 
+    def get_user_by_upn(self, user_principal_name: str) -> GraphUser | None:
+        """Retrieve one user with the minimum fields needed for status evidence."""
+        if not user_principal_name:
+            raise ValueError("A user principal name is required.")
+
+        encoded_upn = quote(user_principal_name, safe="")
+        payload = self._get_json(
+            f"{GRAPH_USERS_URL}/{encoded_upn}",
+            params={"$select": ",".join(USER_STATUS_FIELDS)},
+            allow_not_found=True,
+        )
+        return None if payload is None else GraphUser.from_graph(payload)
+
     def _get_json(
-        self, url: str, *, params: dict[str, str] | None
-    ) -> Mapping[str, Any]:
+        self,
+        url: str,
+        *,
+        params: dict[str, str] | None,
+        allow_not_found: bool = False,
+    ) -> Mapping[str, Any] | None:
         try:
             response = self._session.get(
                 url,
@@ -115,6 +135,8 @@ class GraphClient:
                 params=params,
                 timeout=self._timeout,
             )
+            if allow_not_found and response.status_code == 404:
+                return None
             response.raise_for_status()
         except requests.Timeout as exc:
             raise GraphRequestError(

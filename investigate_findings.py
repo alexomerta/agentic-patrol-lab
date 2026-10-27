@@ -19,12 +19,32 @@ from ai_investigator import (
     InvestigationReport,
     build_offline_demo_report,
 )
+from graph_auth import (
+    AuthenticationError,
+    ConfigurationError,
+    GraphConfig,
+    InteractiveGraphAuthenticator,
+)
+from graph_client import GraphClient
 from investigator_input import (
     FindingInputError,
     load_findings,
     parse_findings,
     synthetic_demo_document,
 )
+from tool_audit import configure_tool_audit_logging
+
+
+def bounded_graph_timeout(value: str) -> float:
+    try:
+        timeout = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Graph timeout must be a number.") from exc
+    if not 0 < timeout <= 30:
+        raise argparse.ArgumentTypeError(
+            "Graph timeout must be greater than 0 and no more than 30 seconds."
+        )
+    return timeout
 
 
 def print_investigation_report(reports: Sequence[InvestigationReport], *, mode: str) -> None:
@@ -80,6 +100,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="OpenAI model override (default: OPENAI_INVESTIGATOR_MODEL or gpt-6-luna).",
     )
     parser.add_argument(
+        "--graph-timeout",
+        type=bounded_graph_timeout,
+        default=10.0,
+        help="Read-only Graph timeout, greater than 0 up to 30 seconds (default: 10).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Print structured investigation reports as JSON.",
@@ -101,7 +127,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "OPENAI_API_KEY is required unless --offline-demo is used."
                 )
             findings = load_findings(args.input)
-            investigator = IdentityInvestigator(model=args.model)
+            graph_config = GraphConfig.from_environment()
+            access_token = InteractiveGraphAuthenticator(
+                graph_config
+            ).acquire_access_token()
+            graph_client = GraphClient(access_token, timeout=args.graph_timeout)
+            configure_tool_audit_logging()
+            investigator = IdentityInvestigator(
+                model=args.model,
+                graph_client=graph_client,
+            )
             reports = [investigator.investigate(finding) for finding in findings]
             mode = "OpenAI Agents SDK analysis of saved detector findings"
 
@@ -119,6 +154,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print_investigation_report(reports, mode=mode)
     except (
         AgentsException,
+        AuthenticationError,
+        ConfigurationError,
         FindingInputError,
         InvestigationError,
         ValidationError,
