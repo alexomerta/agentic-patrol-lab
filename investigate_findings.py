@@ -32,7 +32,15 @@ from investigator_input import (
     parse_findings,
     synthetic_demo_document,
 )
+from sailpoint_provisioning_evidence import LocalSyntheticProvisioningRepository
 from tool_audit import configure_tool_audit_logging
+
+
+SYNTHETIC_PROVISIONING_FIXTURE = (
+    Path(__file__).resolve().parent
+    / "fixtures"
+    / "mock_sailpoint_provisioning_history.json"
+)
 
 
 def bounded_graph_timeout(value: str) -> float:
@@ -136,6 +144,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             investigator = IdentityInvestigator(
                 model=args.model,
                 graph_client=graph_client,
+                provisioning_repository=LocalSyntheticProvisioningRepository(
+                    SYNTHETIC_PROVISIONING_FIXTURE
+                ),
             )
             reports = [investigator.investigate(finding) for finding in findings]
             mode = "OpenAI Agents SDK analysis of saved detector findings"

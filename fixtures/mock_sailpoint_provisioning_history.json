@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "source": "MOCK/SYNTHETIC SailPoint Provisioning History",
+  "events": [
+    {
+      "event_id": "mock-prov-0001",
+      "identity_correlation_key": "mock-sp-1001",
+      "occurred_at": "2026-10-19T16:31:00Z",
+      "operation": "disable_account",
+      "target": "microsoft_entra_id",
+      "status": "attempted",
+      "failure_category": null,
+      "source": "MOCK/SYNTHETIC SailPoint Provisioning History"
+    },
+    {
+      "event_id": "mock-prov-0002",
+      "identity_correlation_key": "mock-sp-1001",
+      "occurred_at": "2026-10-19T16:32:00Z",
+      "operation": "disable_account",
+      "target": "microsoft_entra_id",
+      "status": "failed",
+      "failure_category": "connector_unavailable",
+      "source": "MOCK/SYNTHETIC SailPoint Provisioning History"
+    },
+    {
+      "event_id": "mock-prov-0003",
+      "identity_correlation_key": "mock-sp-1001",
+      "occurred_at": "2026-10-19T16:35:00Z",
+      "operation": "disable_account",
+      "target": "microsoft_entra_id",
+      "status": "retry",
+      "failure_category": null,
+      "source": "MOCK/SYNTHETIC SailPoint Provisioning History"
+    },
+    {
+      "event_id": "mock-prov-0004",
+      "identity_correlation_key": "mock-sp-1001",
+      "occurred_at": "2026-10-19T16:36:00Z",
+      "operation": "disable_account",
+      "target": "microsoft_entra_id",
+      "status": "failed",
+      "failure_category": "target_rejected",
+      "source": "MOCK/SYNTHETIC SailPoint Provisioning History"
+    }
+  ]
+}

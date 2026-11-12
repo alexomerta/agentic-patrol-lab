@@ -13,10 +13,15 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 AUDIT_LOGGER_NAME = "agentic_patrol.tool_audit"
 _AUDIT_HANDLER_MARKER = "_agentic_patrol_audit_handler"
-ToolName = Literal["get_entra_user_status", "get_entra_group_memberships"]
+ToolName = Literal[
+    "get_entra_user_status",
+    "get_entra_group_memberships",
+    "get_sailpoint_provisioning_history",
+]
 RetrievalStatus = Literal[
     "retrieved", "not_found", "permission_denied", "failed", "truncated"
 ]
+AccessKind = Literal["graph_request", "local_fixture_read", "cache_hit"]
 
 
 class ToolExecutionAuditEvent(BaseModel):
@@ -28,15 +33,32 @@ class ToolExecutionAuditEvent(BaseModel):
     tool_name: ToolName
     retrieval_status: RetrievalStatus
     timestamp_utc: str
+    access_kind: AccessKind
     from_cache: bool
     graph_request_performed: bool
+    local_fixture_read_performed: bool
 
     @model_validator(mode="after")
     def require_consistent_request_source(self) -> Self:
-        if self.graph_request_performed == self.from_cache:
+        expected = {
+            "graph_request": (False, True, False),
+            "local_fixture_read": (False, False, True),
+            "cache_hit": (True, False, False),
+        }[self.access_kind]
+        actual = (
+            self.from_cache,
+            self.graph_request_performed,
+            self.local_fixture_read_performed,
+        )
+        if actual != expected:
             raise ValueError(
-                "A cached result cannot also represent an actual Graph request."
+                "Audit cache and source-read fields do not match the access kind."
             )
+        is_sailpoint_tool = self.tool_name == "get_sailpoint_provisioning_history"
+        if self.access_kind == "graph_request" and is_sailpoint_tool:
+            raise ValueError("The synthetic SailPoint tool cannot perform Graph requests.")
+        if self.access_kind == "local_fixture_read" and not is_sailpoint_tool:
+            raise ValueError("Entra tools cannot read the synthetic SailPoint fixture.")
         return self
 
 
@@ -48,6 +70,7 @@ def build_tool_audit_event(
     tool_name: ToolName = "get_entra_user_status",
     retrieval_status: RetrievalStatus,
     from_cache: bool,
+    access_kind: AccessKind | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> ToolExecutionAuditEvent:
     """Build an allowlisted audit event without accepting identity or secret fields."""
@@ -55,12 +78,23 @@ def build_tool_audit_event(
     if now.tzinfo is None:
         raise ValueError("Audit clock must return a timezone-aware datetime.")
     timestamp = now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    selected_access = access_kind or (
+        "cache_hit"
+        if from_cache
+        else (
+            "local_fixture_read"
+            if tool_name == "get_sailpoint_provisioning_history"
+            else "graph_request"
+        )
+    )
     return ToolExecutionAuditEvent(
         tool_name=tool_name,
         retrieval_status=retrieval_status,
         timestamp_utc=timestamp,
+        access_kind=selected_access,
         from_cache=from_cache,
-        graph_request_performed=not from_cache,
+        graph_request_performed=selected_access == "graph_request",
+        local_fixture_read_performed=selected_access == "local_fixture_read",
     )
 
 
