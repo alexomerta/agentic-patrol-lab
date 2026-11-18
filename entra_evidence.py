@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Literal, Protocol, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from graph_client import (
     GraphGroupMembershipResult,
@@ -53,12 +53,16 @@ class EntraUserStatusEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source: Literal["Microsoft Entra ID"]
-    account_enabled: bool | None
+    account_enabled: StrictBool | None
     retrieval_status: Literal["retrieved", "not_found", "failed"]
     retrieved_at: str
 
     @model_validator(mode="after")
-    def reject_false_status_for_unsuccessful_lookup(self) -> Self:
+    def validate_status_semantics(self) -> Self:
+        if self.retrieval_status == "retrieved" and type(self.account_enabled) is not bool:
+            raise ValueError(
+                "Retrieved account-status evidence requires a boolean state."
+            )
         if self.retrieval_status != "retrieved" and self.account_enabled is not None:
             raise ValueError(
                 "Unsuccessful lookups cannot assert an account-enabled state."
@@ -196,6 +200,14 @@ def get_entra_user_status(
 
     returned_upn = _normalize_upn(user.user_principal_name)
     if returned_upn != normalized_authorized:
+        return EntraUserStatusEvidence(
+            source=ENTRA_EVIDENCE_SOURCE,
+            account_enabled=None,
+            retrieval_status="failed",
+            retrieved_at=timestamp,
+        )
+
+    if type(user.account_enabled) is not bool:
         return EntraUserStatusEvidence(
             source=ENTRA_EVIDENCE_SOURCE,
             account_enabled=None,

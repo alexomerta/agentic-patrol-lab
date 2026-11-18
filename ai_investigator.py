@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import unicodedata
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Literal
 
 from agents import Agent, FunctionTool, RunConfig, Runner, function_tool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from entra_evidence import (
     EntraEvidenceClient,
@@ -21,17 +23,18 @@ from entra_evidence import (
     get_entra_user_status,
     serialize_entra_group_membership_evidence,
     serialize_entra_status_evidence,
-    validate_entra_upn,
+)
+from investigation_context import (
+    AuthorizedInvestigationContext,
+    authorize_investigation_finding,
+    validate_authorized_investigation_context,
 )
 from investigator_input import InvestigatorFinding
-from identity_detection import RULE_ID, normalize_upn
-from mock_sailpoint import MOCK_SOURCE_NAME, load_mock_sailpoint_identities
 from sailpoint_provisioning_evidence import (
     ProvisioningHistoryRepository,
     SailPointProvisioningEvidence,
     get_sailpoint_provisioning_history,
     serialize_sailpoint_provisioning_evidence,
-    validate_mock_identity_key,
 )
 from tool_audit import (
     AuditSink,
@@ -41,6 +44,26 @@ from tool_audit import (
 
 
 DEFAULT_MODEL = "gpt-6-luna"
+_NOT_INVOKED: Literal["not_invoked"] = "not_invoked"
+MAX_NARRATIVE_LENGTH = 2_000
+MAX_NARRATIVE_ITEMS = 20
+_UNSAFE_OUTPUT_PATTERNS = (
+    re.compile(r"(?i)\bbearer\s+[a-z0-9._~+/=-]{8,}"),
+    re.compile(r"\beyJ[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}\b"),
+    re.compile(r"\bsk-[a-zA-Z0-9_-]{16,}\b"),
+    re.compile(
+        r"(?i)\b(?:api[_ -]?key|access[_ -]?token|client[_ -]?secret|"
+        r"password|passwd)\s*[:=]\s*\S+"
+    ),
+    re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"),
+    re.compile(r"\bmock-(?:sp|prov)-[a-z0-9-]+\b"),
+    re.compile(
+        r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-"
+        r"[89ab][0-9a-f]{3}-[0-9a-f]{12}\b"
+    ),
+    re.compile(r"(?i)(?:\$?skiptoken|continuation[_ -]?token)\s*[:=]\s*\S+"),
+    re.compile(r"(?:(?:[A-Za-z]:\\|/)(?:[^\\/\s]+[\\/]){1,}[^\\/\s]+)"),
+)
 
 INVESTIGATOR_INSTRUCTIONS = """
 You are a read-only identity security investigator. Analyze exactly one structured
@@ -91,8 +114,13 @@ Security rules:
 class RootCauseHypothesis(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    hypothesis: str = Field(min_length=1)
+    hypothesis: str = Field(min_length=1, max_length=MAX_NARRATIVE_LENGTH)
     evidence_status: Literal["unverified hypothesis"]
+
+    @field_validator("hypothesis")
+    @classmethod
+    def validate_hypothesis_text(cls, value: str) -> str:
+        return _validate_model_authored_text(value)
 
 
 class InvestigationReport(BaseModel):
@@ -101,12 +129,24 @@ class InvestigationReport(BaseModel):
     finding_id: str = Field(min_length=1)
     sailpoint_evidence_type: Literal["mock"]
     real_world_termination_status: Literal["not_verified"]
-    observed_facts: list[str] = Field(min_length=1)
-    risk_explanation: str = Field(min_length=1)
-    possible_root_causes: list[RootCauseHypothesis]
-    missing_evidence: list[str]
-    recommended_actions: list[str]
+    observed_facts: list[str] = Field(min_length=1, max_length=MAX_NARRATIVE_ITEMS)
+    risk_explanation: str = Field(min_length=1, max_length=MAX_NARRATIVE_LENGTH)
+    possible_root_causes: list[RootCauseHypothesis] = Field(
+        max_length=MAX_NARRATIVE_ITEMS
+    )
+    missing_evidence: list[str] = Field(max_length=MAX_NARRATIVE_ITEMS)
+    recommended_actions: list[str] = Field(max_length=MAX_NARRATIVE_ITEMS)
     human_approval_required: Literal[True]
+
+    @field_validator("risk_explanation")
+    @classmethod
+    def validate_risk_text(cls, value: str) -> str:
+        return _validate_model_authored_text(value)
+
+    @field_validator("observed_facts", "missing_evidence", "recommended_actions")
+    @classmethod
+    def validate_narrative_list(cls, values: list[str]) -> list[str]:
+        return [_validate_model_authored_text(value) for value in values]
 
 
 class InvestigationError(RuntimeError):
@@ -149,25 +189,34 @@ class IdentityInvestigator:
         )
 
     def investigate(self, finding: InvestigatorFinding) -> InvestigationReport:
+        authorized_context = authorize_investigation_finding(finding)
         tools: list[FunctionTool] = []
-        retrieved_evidence: dict[str, BaseModel] = {}
+        evidence_by_tool: dict[str, BaseModel | Literal["not_invoked"]] = {}
 
         def record_evidence(tool_name: str, evidence: BaseModel) -> None:
-            retrieved_evidence[tool_name] = evidence
+            if tool_name not in evidence_by_tool:
+                raise InvestigationError("Evidence was returned by an unenabled tool.")
+            evidence_by_tool[tool_name] = evidence
 
         if self._graph_client is not None:
+            evidence_by_tool.update(
+                {
+                    "get_entra_user_status": _NOT_INVOKED,
+                    "get_entra_group_memberships": _NOT_INVOKED,
+                }
+            )
             tools.extend(
                 [
-                    build_entra_user_status_tool(
-                        finding,
+                    _build_entra_user_status_tool_from_context(
+                        authorized_context,
                         self._graph_client,
                         audit_sink=self._audit_sink,
                         evidence_sink=lambda evidence: record_evidence(
                             "get_entra_user_status", evidence
                         ),
                     ),
-                    build_entra_group_memberships_tool(
-                        finding,
+                    _build_entra_group_memberships_tool_from_context(
+                        authorized_context,
                         self._graph_client,
                         audit_sink=self._audit_sink,
                         evidence_sink=lambda evidence: record_evidence(
@@ -176,14 +225,11 @@ class IdentityInvestigator:
                     ),
                 ]
             )
-        if (
-            self._provisioning_repository is not None
-            and finding.rule_id == RULE_ID
-            and finding.source == MOCK_SOURCE_NAME
-        ):
+        if self._provisioning_repository is not None:
+            evidence_by_tool["get_sailpoint_provisioning_history"] = _NOT_INVOKED
             tools.append(
-                build_sailpoint_provisioning_history_tool(
-                    finding,
+                _build_sailpoint_provisioning_history_tool_from_context(
+                    authorized_context,
                     self._provisioning_repository,
                     audit_sink=self._audit_sink,
                     evidence_sink=lambda evidence: record_evidence(
@@ -191,10 +237,13 @@ class IdentityInvestigator:
                     ),
                 )
             )
-        self.agent = self._build_agent(tools=tools)
+        investigation_agent = self._build_agent(tools=tools)
+        # Retain the most recently built agent for existing inspection/debugging
+        # callers, but never read this shared attribute to execute an investigation.
+        self.agent = investigation_agent
         prompt = build_investigation_prompt(finding)
         result = self._run_sync(
-            self.agent,
+            investigation_agent,
             prompt,
             max_turns=1 + len(tools),
             run_config=RunConfig(
@@ -203,15 +252,31 @@ class IdentityInvestigator:
                 workflow_name="AI Identity Investigator",
             ),
         )
+        not_invoked = sorted(
+            tool_name
+            for tool_name, evidence in evidence_by_tool.items()
+            if evidence == _NOT_INVOKED
+        )
+        if not_invoked:
+            raise InvestigationError(
+                "Investigation incomplete: required evidence tool(s) were not invoked: "
+                + ", ".join(not_invoked)
+                + "."
+            )
         report = result.final_output
         if not isinstance(report, InvestigationReport):
             raise InvestigationError("Agent did not return the required structured output.")
         _validate_report(report, expected_finding_id=finding.finding_id)
+        _reject_bound_identifiers_in_narrative(
+            report,
+            authorized_context=authorized_context,
+            evidence_by_tool=evidence_by_tool,
+        )
         return InvestigationReport.model_validate(
             {
                 **report.model_dump(),
                 "observed_facts": _build_deterministic_observed_facts(
-                    finding, retrieved_evidence
+                    finding, evidence_by_tool
                 ),
             }
         )
@@ -225,9 +290,27 @@ def build_entra_user_status_tool(
     clock: Callable[[], datetime] | None = None,
     evidence_sink: Callable[[EntraUserStatusEvidence], None] | None = None,
 ) -> FunctionTool:
-    """Bind a zero-argument Graph status tool to one validated finding identity."""
-    correlation_upn = finding.identity.get("correlation_upn")
-    authorized_upn = validate_entra_upn(correlation_upn or "")
+    """Authorize a finding, then bind a zero-argument Graph status tool."""
+    return _build_entra_user_status_tool_from_context(
+        authorize_investigation_finding(finding),
+        graph_client,
+        audit_sink=audit_sink,
+        clock=clock,
+        evidence_sink=evidence_sink,
+    )
+
+
+def _build_entra_user_status_tool_from_context(
+    context: AuthorizedInvestigationContext,
+    graph_client: EntraStatusClient,
+    *,
+    audit_sink: AuditSink = emit_tool_audit_event,
+    clock: Callable[[], datetime] | None = None,
+    evidence_sink: Callable[[EntraUserStatusEvidence], None] | None = None,
+) -> FunctionTool:
+    """Bind status retrieval only after revalidating the authorized context."""
+    context = validate_authorized_investigation_context(context)
+    authorized_upn = context.entra_upn
     cached_evidence: EntraUserStatusEvidence | None = None
 
     @function_tool(
@@ -242,23 +325,37 @@ def build_entra_user_status_tool(
     def bound_entra_status_lookup() -> str:
         nonlocal cached_evidence
         from_cache = cached_evidence is not None
-        if cached_evidence is None:
-            cached_evidence = get_entra_user_status(
-                graph_client,
-                authorized_upn=authorized_upn,
-                requested_upn=authorized_upn,
-                clock=clock,
+        try:
+            evidence = cached_evidence
+            if evidence is None:
+                evidence = get_entra_user_status(
+                    graph_client,
+                    authorized_upn=authorized_upn,
+                    requested_upn=authorized_upn,
+                    clock=clock,
+                )
+            serialized_evidence = serialize_entra_status_evidence(evidence)
+        except Exception:
+            audit_sink(
+                build_tool_audit_event(
+                    retrieval_status="failed",
+                    from_cache=from_cache,
+                    clock=clock,
+                )
             )
-        if evidence_sink is not None:
-            evidence_sink(cached_evidence)
+            raise
         audit_sink(
             build_tool_audit_event(
-                retrieval_status=cached_evidence.retrieval_status,
+                retrieval_status=evidence.retrieval_status,
                 from_cache=from_cache,
                 clock=clock,
             )
         )
-        return serialize_entra_status_evidence(cached_evidence)
+        if not from_cache:
+            cached_evidence = evidence
+        if evidence_sink is not None:
+            evidence_sink(evidence)
+        return serialized_evidence
 
     return bound_entra_status_lookup
 
@@ -271,9 +368,27 @@ def build_entra_group_memberships_tool(
     clock: Callable[[], datetime] | None = None,
     evidence_sink: Callable[[EntraGroupMembershipEvidence], None] | None = None,
 ) -> FunctionTool:
-    """Bind a zero-argument direct-group tool to one validated finding identity."""
-    correlation_upn = finding.identity.get("correlation_upn")
-    authorized_upn = validate_entra_upn(correlation_upn or "")
+    """Authorize a finding, then bind a zero-argument direct-group tool."""
+    return _build_entra_group_memberships_tool_from_context(
+        authorize_investigation_finding(finding),
+        graph_client,
+        audit_sink=audit_sink,
+        clock=clock,
+        evidence_sink=evidence_sink,
+    )
+
+
+def _build_entra_group_memberships_tool_from_context(
+    context: AuthorizedInvestigationContext,
+    graph_client: EntraGroupMembershipClient,
+    *,
+    audit_sink: AuditSink = emit_tool_audit_event,
+    clock: Callable[[], datetime] | None = None,
+    evidence_sink: Callable[[EntraGroupMembershipEvidence], None] | None = None,
+) -> FunctionTool:
+    """Bind group retrieval only after revalidating the authorized context."""
+    context = validate_authorized_investigation_context(context)
+    authorized_upn = context.entra_upn
     cached_evidence: EntraGroupMembershipEvidence | None = None
 
     @function_tool(
@@ -289,24 +404,41 @@ def build_entra_group_memberships_tool(
     def bound_entra_group_memberships_lookup() -> str:
         nonlocal cached_evidence
         from_cache = cached_evidence is not None
-        if cached_evidence is None:
-            cached_evidence = get_entra_group_memberships(
-                graph_client,
-                authorized_upn=authorized_upn,
-                requested_upn=authorized_upn,
-                clock=clock,
+        try:
+            evidence = cached_evidence
+            if evidence is None:
+                evidence = get_entra_group_memberships(
+                    graph_client,
+                    authorized_upn=authorized_upn,
+                    requested_upn=authorized_upn,
+                    clock=clock,
+                )
+            serialized_evidence = serialize_entra_group_membership_evidence(
+                evidence
             )
-        if evidence_sink is not None:
-            evidence_sink(cached_evidence)
+        except Exception:
+            audit_sink(
+                build_tool_audit_event(
+                    tool_name="get_entra_group_memberships",
+                    retrieval_status="failed",
+                    from_cache=from_cache,
+                    clock=clock,
+                )
+            )
+            raise
         audit_sink(
             build_tool_audit_event(
                 tool_name="get_entra_group_memberships",
-                retrieval_status=cached_evidence.retrieval_status,
+                retrieval_status=evidence.retrieval_status,
                 from_cache=from_cache,
                 clock=clock,
             )
         )
-        return serialize_entra_group_membership_evidence(cached_evidence)
+        if not from_cache:
+            cached_evidence = evidence
+        if evidence_sink is not None:
+            evidence_sink(evidence)
+        return serialized_evidence
 
     return bound_entra_group_memberships_lookup
 
@@ -319,8 +451,27 @@ def build_sailpoint_provisioning_history_tool(
     clock: Callable[[], datetime] | None = None,
     evidence_sink: Callable[[SailPointProvisioningEvidence], None] | None = None,
 ) -> FunctionTool:
-    """Bind synthetic provisioning history to one validated MOCK finding."""
-    identity_key = _authorize_mock_finding_identity(finding)
+    """Authorize a finding, then bind its synthetic provisioning history."""
+    return _build_sailpoint_provisioning_history_tool_from_context(
+        authorize_investigation_finding(finding),
+        repository,
+        audit_sink=audit_sink,
+        clock=clock,
+        evidence_sink=evidence_sink,
+    )
+
+
+def _build_sailpoint_provisioning_history_tool_from_context(
+    context: AuthorizedInvestigationContext,
+    repository: ProvisioningHistoryRepository,
+    *,
+    audit_sink: AuditSink = emit_tool_audit_event,
+    clock: Callable[[], datetime] | None = None,
+    evidence_sink: Callable[[SailPointProvisioningEvidence], None] | None = None,
+) -> FunctionTool:
+    """Bind fixture retrieval only after revalidating the authorized context."""
+    context = validate_authorized_investigation_context(context)
+    identity_key = context.mock_identity_id
     cached_evidence: SailPointProvisioningEvidence | None = None
 
     @function_tool(
@@ -336,15 +487,17 @@ def build_sailpoint_provisioning_history_tool(
         nonlocal cached_evidence
         from_cache = cached_evidence is not None
         try:
-            if cached_evidence is None:
-                cached_evidence = get_sailpoint_provisioning_history(
+            evidence = cached_evidence
+            if evidence is None:
+                evidence = get_sailpoint_provisioning_history(
                     repository,
                     authorized_identity_key=identity_key,
                     requested_identity_key=identity_key,
                     clock=clock,
                 )
-            if evidence_sink is not None:
-                evidence_sink(cached_evidence)
+            serialized_evidence = serialize_sailpoint_provisioning_evidence(
+                evidence
+            )
         except Exception:
             audit_sink(
                 build_tool_audit_event(
@@ -361,55 +514,24 @@ def build_sailpoint_provisioning_history_tool(
         audit_sink(
             build_tool_audit_event(
                 tool_name="get_sailpoint_provisioning_history",
-                retrieval_status=cached_evidence.retrieval_status,
+                retrieval_status=evidence.retrieval_status,
                 from_cache=from_cache,
                 access_kind="cache_hit" if from_cache else "local_fixture_read",
                 clock=clock,
             )
         )
-        return serialize_sailpoint_provisioning_evidence(cached_evidence)
+        if not from_cache:
+            cached_evidence = evidence
+        if evidence_sink is not None:
+            evidence_sink(evidence)
+        return serialized_evidence
 
     return bound_sailpoint_provisioning_history
 
 
-def _authorize_mock_finding_identity(finding: InvestigatorFinding) -> str:
-    """Bind an untrusted saved finding to the application-owned MOCK registry."""
-    if finding.rule_id != RULE_ID or finding.source != MOCK_SOURCE_NAME:
-        raise ValueError(
-            "Provisioning history is restricted to the MOCK AISL-ENTRA-001 finding."
-        )
-    if finding.target != "Microsoft Entra ID":
-        raise ValueError("The finding target conflicts with the MOCK identity registry.")
-
-    identity_key = validate_mock_identity_key(finding.identity.get("id") or "")
-    registry_matches = [
-        identity
-        for identity in load_mock_sailpoint_identities()
-        if identity.identity_id == identity_key
-    ]
-    if len(registry_matches) != 1:
-        raise ValueError("The finding identity is not authorized by the MOCK registry.")
-    registry_identity = registry_matches[0]
-
-    display_name = finding.identity.get("display_name")
-    correlation_upn = finding.identity.get("correlation_upn")
-    lifecycle_state = finding.observed_states.get("sailpoint_lifecycle_state")
-    if (
-        display_name != registry_identity.display_name
-        or not isinstance(correlation_upn, str)
-        or normalize_upn(correlation_upn) != normalize_upn(registry_identity.entra_upn)
-        or not isinstance(lifecycle_state, str)
-        or lifecycle_state.strip().casefold()
-        != registry_identity.lifecycle_state.strip().casefold()
-        or registry_identity.source != finding.source
-    ):
-        raise ValueError("The finding identity conflicts with the MOCK identity registry.")
-    return identity_key
-
-
 def _build_deterministic_observed_facts(
     finding: InvestigatorFinding,
-    evidence_by_tool: dict[str, BaseModel],
+    evidence_by_tool: dict[str, BaseModel | Literal["not_invoked"]],
 ) -> list[str]:
     """Create authoritative report facts without trusting model-authored assertions."""
     facts = [
@@ -419,24 +541,20 @@ def _build_deterministic_observed_facts(
         "HR determination.",
     ]
     status = evidence_by_tool.get("get_entra_user_status")
-    if isinstance(status, EntraUserStatusEvidence):
-        if status.retrieval_status == "retrieved":
-            facts.append(
-                "A read-only Microsoft Entra lookup reported account_enabled="
-                f"{str(status.account_enabled).lower()}."
-            )
-        else:
-            facts.append(
-                "The Microsoft Entra account-status lookup returned "
-                f"{status.retrieval_status}; no account-state conclusion was added."
-            )
+    facts.extend(_build_account_status_facts(finding, status))
     groups = evidence_by_tool.get("get_entra_group_memberships")
     if isinstance(groups, EntraGroupMembershipEvidence):
-        if groups.retrieval_status in {"retrieved", "truncated"}:
+        if groups.retrieval_status == "retrieved":
             facts.append(
                 "The read-only Microsoft Entra direct-membership lookup returned "
-                f"{groups.returned_group_count} group record(s); effective access was "
-                "not determined."
+                f"a complete bounded result containing {groups.returned_group_count} "
+                "direct group record(s); effective access was not determined."
+            )
+        elif groups.retrieval_status == "truncated":
+            facts.append(
+                "The read-only Microsoft Entra direct-membership lookup was truncated "
+                f"after returning {groups.returned_group_count} direct group record(s); "
+                "the result is incomplete and effective access was not determined."
             )
         else:
             facts.append(
@@ -459,6 +577,60 @@ def _build_deterministic_observed_facts(
                 f"{provisioning.retrieval_status}; no provisioning conclusion was added."
             )
     return facts
+
+
+def _build_account_status_facts(
+    finding: InvestigatorFinding,
+    status: BaseModel | Literal["not_invoked"] | None,
+) -> list[str]:
+    """Preserve detector and refreshed state without inferring a cause for changes."""
+    snapshot_enabled = finding.observed_states.get("entra_account_enabled")
+    snapshot_time = finding.detected_at
+    snapshot_fact = (
+        "The saved detector snapshot reported Microsoft Entra account_enabled="
+        f"{str(snapshot_enabled).lower()} at {snapshot_time}."
+        if type(snapshot_enabled) is bool
+        else (
+            "The saved detector snapshot did not contain a known Microsoft Entra "
+            f"account-enabled state at {snapshot_time}."
+        )
+    )
+    if not isinstance(status, EntraUserStatusEvidence):
+        return [snapshot_fact]
+
+    if status.retrieval_status != "retrieved":
+        return [
+            snapshot_fact,
+            "The refreshed Microsoft Entra account-status lookup returned "
+            f"{status.retrieval_status} at {status.retrieved_at}; the saved detector "
+            "snapshot was preserved and no current-state conclusion was added.",
+        ]
+
+    current_enabled = status.account_enabled
+    if type(snapshot_enabled) is bool:
+        relationship = (
+            "matched"
+            if snapshot_enabled is current_enabled
+            else "conflicted with"
+        )
+        suffix = (
+            " No cause or remediation is inferred from the state difference."
+            if relationship == "conflicted with"
+            else ""
+        )
+        return [
+            "The saved detector snapshot reported Microsoft Entra account_enabled="
+            f"{str(snapshot_enabled).lower()} at {snapshot_time}; the refreshed "
+            "read-only lookup reported account_enabled="
+            f"{str(current_enabled).lower()} at {status.retrieved_at} and {relationship} "
+            f"the snapshot.{suffix}"
+        ]
+
+    return [
+        snapshot_fact,
+        "The refreshed read-only Microsoft Entra lookup reported account_enabled="
+        f"{str(current_enabled).lower()} at {status.retrieved_at}."
+    ]
 
 
 def build_investigation_prompt(finding: InvestigatorFinding) -> str:
@@ -517,4 +689,50 @@ def _validate_report(report: InvestigationReport, *, expected_finding_id: str) -
     if report.real_world_termination_status != "not_verified":
         raise InvestigationError(
             "Real-world termination status must remain not_verified."
+        )
+
+
+def _validate_model_authored_text(value: str) -> str:
+    """Reject structural output hazards without claiming semantic correctness."""
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("Model-authored narrative must not be empty.")
+    if len(stripped) > MAX_NARRATIVE_LENGTH:
+        raise ValueError("Model-authored narrative exceeds the output limit.")
+    if any(
+        unicodedata.category(character).startswith("C") for character in stripped
+    ):
+        raise ValueError("Model-authored narrative contains unsafe control characters.")
+    if any(pattern.search(stripped) for pattern in _UNSAFE_OUTPUT_PATTERNS):
+        raise ValueError("Model-authored narrative contains unsafe sensitive data.")
+    return stripped
+
+
+def _reject_bound_identifiers_in_narrative(
+    report: InvestigationReport,
+    *,
+    authorized_context: AuthorizedInvestigationContext,
+    evidence_by_tool: dict[str, BaseModel | Literal["not_invoked"]],
+) -> None:
+    """Reject protected identity values if a model invents or repeats them."""
+    del evidence_by_tool  # Group names are withheld and never used as text filters.
+    forbidden_values = {
+        authorized_context.entra_upn.casefold(),
+        authorized_context.mock_identity_id.casefold(),
+        authorized_context.display_name.casefold(),
+    }
+
+    narrative_values = [
+        report.risk_explanation,
+        *(cause.hypothesis for cause in report.possible_root_causes),
+        *report.missing_evidence,
+        *report.recommended_actions,
+    ]
+    if any(
+        forbidden in narrative.casefold()
+        for narrative in narrative_values
+        for forbidden in forbidden_values
+    ):
+        raise InvestigationError(
+            "Model-authored narrative contained a protected local evidence value."
         )

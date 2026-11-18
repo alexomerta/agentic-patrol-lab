@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import io
 import json
+import threading
 import unittest
 from contextlib import redirect_stdout
 from dataclasses import replace
@@ -19,11 +20,15 @@ from ai_investigator import (
     InvestigationError,
     InvestigationReport,
     RootCauseHypothesis,
+    _build_account_status_facts,
+    build_investigation_prompt,
     build_entra_group_memberships_tool,
     build_entra_user_status_tool,
     build_sailpoint_provisioning_history_tool,
 )
+from entra_evidence import EntraUserStatusEvidence
 from graph_client import GraphGroup, GraphGroupMembershipResult, GraphUser
+from investigation_context import authorize_investigation_finding
 from investigate_findings import (
     SYNTHETIC_PROVISIONING_FIXTURE,
     bounded_graph_timeout,
@@ -38,6 +43,7 @@ from sailpoint_provisioning_evidence import (
     SYNTHETIC_PROVISIONING_SOURCE,
     SyntheticProvisioningEvent,
 )
+from tool_audit import AuditDeliveryError
 
 
 def _report(finding_id: str) -> InvestigationReport:
@@ -61,6 +67,47 @@ def _report(finding_id: str) -> InvestigationReport:
         recommended_actions=["Have an authorized analyst verify the evidence."],
         human_approval_required=True,
     )
+
+
+def _run_after_invoking_tools(
+    finding_id: str,
+    *,
+    tool_names: set[str] | None = None,
+):
+    def run(agent, _prompt, **_kwargs):
+        selected_names = (
+            {tool.name for tool in agent.tools}
+            if tool_names is None
+            else tool_names
+        )
+        for tool in agent.tools:
+            if tool.name not in selected_names:
+                continue
+            context = ToolContext(
+                context=None,
+                tool_name=tool.name,
+                tool_call_id=f"test-{tool.name}",
+                tool_arguments="{}",
+            )
+            asyncio.run(tool.on_invoke_tool(context, "{}"))
+        return SimpleNamespace(final_output=_report(finding_id))
+
+    return run
+
+
+def _configured_graph_client(finding, *, account_enabled: bool = True) -> Mock:
+    graph_client = Mock()
+    graph_client.get_user_by_upn.return_value = GraphUser(
+        id=None,
+        display_name=None,
+        user_principal_name=finding.identity["correlation_upn"],
+        account_enabled=account_enabled,
+        department=None,
+    )
+    graph_client.list_direct_group_memberships.return_value = (
+        GraphGroupMembershipResult(groups=(), truncated=False)
+    )
+    return graph_client
 
 
 class InvestigatorInputTests(unittest.TestCase):
@@ -94,6 +141,7 @@ class InvestigatorInputTests(unittest.TestCase):
         self.assertEqual(
             finding.to_model_dict()["classification"], "confirmed_rule_match"
         )
+        authorize_investigation_finding(finding)
 
 
 class IdentityInvestigatorTests(unittest.TestCase):
@@ -133,14 +181,13 @@ class IdentityInvestigatorTests(unittest.TestCase):
 
     def test_live_investigator_exposes_two_identity_bound_read_only_tools(self) -> None:
         finding = parse_findings(synthetic_demo_document())[0]
-        graph_client = Mock()
-        mocked_run = Mock(
-            return_value=SimpleNamespace(final_output=_report(finding.finding_id))
-        )
+        graph_client = _configured_graph_client(finding)
+        mocked_run = Mock(side_effect=_run_after_invoking_tools(finding.finding_id))
         investigator = IdentityInvestigator(
             model="test-model",
             graph_client=graph_client,
             run_sync=mocked_run,
+            audit_sink=lambda _event: None,
         )
 
         investigator.investigate(finding)
@@ -156,16 +203,16 @@ class IdentityInvestigatorTests(unittest.TestCase):
 
     def test_live_investigator_adds_finding_bound_synthetic_history_tool(self) -> None:
         finding = parse_findings(synthetic_demo_document())[0]
-        graph_client = Mock()
+        graph_client = _configured_graph_client(finding)
         provisioning_repository = Mock()
-        mocked_run = Mock(
-            return_value=SimpleNamespace(final_output=_report(finding.finding_id))
-        )
+        provisioning_repository.get_events.return_value = ()
+        mocked_run = Mock(side_effect=_run_after_invoking_tools(finding.finding_id))
         investigator = IdentityInvestigator(
             model="test-model",
             graph_client=graph_client,
             provisioning_repository=provisioning_repository,
             run_sync=mocked_run,
+            audit_sink=lambda _event: None,
         )
 
         investigator.investigate(finding)
@@ -182,6 +229,145 @@ class IdentityInvestigatorTests(unittest.TestCase):
         for tool in investigator.agent.tools:
             self.assertEqual(tool.params_json_schema["properties"], {})
         self.assertEqual(mocked_run.call_args.kwargs["max_turns"], 4)
+
+    def test_concurrent_investigations_execute_their_method_local_agents(self) -> None:
+        first_finding = parse_findings(synthetic_demo_document())[0]
+        second_document = synthetic_demo_document()
+        second_document["findings"][0]["detected_at"] = "2026-10-19T16:31:00Z"
+        second_finding = parse_findings(second_document)[0]
+        graph_client = _configured_graph_client(first_finding)
+        first_prompt_blocked = threading.Event()
+        release_first_prompt = threading.Event()
+        agent_ids: dict[str, int] = {}
+        results: dict[str, InvestigationReport] = {}
+        errors: list[BaseException] = []
+
+        def interleaving_prompt(finding):
+            if finding.finding_id == first_finding.finding_id:
+                first_prompt_blocked.set()
+                if not release_first_prompt.wait(timeout=2):
+                    raise AssertionError("Timed out waiting for the interleaving test.")
+            return build_investigation_prompt(finding)
+
+        def run(agent, prompt, **_kwargs):
+            finding = next(
+                candidate
+                for candidate in (first_finding, second_finding)
+                if candidate.finding_id in prompt
+            )
+            agent_ids[finding.finding_id] = id(agent)
+            for tool in agent.tools:
+                context = ToolContext(
+                    context=None,
+                    tool_name=tool.name,
+                    tool_call_id=f"concurrent-{finding.finding_id}-{tool.name}",
+                    tool_arguments="{}",
+                )
+                asyncio.run(tool.on_invoke_tool(context, "{}"))
+            return SimpleNamespace(final_output=_report(finding.finding_id))
+
+        investigator = IdentityInvestigator(
+            model="test-model",
+            graph_client=graph_client,
+            run_sync=run,
+            audit_sink=lambda _event: None,
+        )
+
+        def investigate(label: str, finding) -> None:
+            try:
+                results[label] = investigator.investigate(finding)
+            except BaseException as exc:  # Preserve thread failures for the test.
+                errors.append(exc)
+
+        with patch(
+            "ai_investigator.build_investigation_prompt",
+            side_effect=interleaving_prompt,
+        ):
+            first_thread = threading.Thread(
+                target=investigate, args=("first", first_finding)
+            )
+            second_thread = threading.Thread(
+                target=investigate, args=("second", second_finding)
+            )
+            first_thread.start()
+            self.assertTrue(first_prompt_blocked.wait(timeout=2))
+            second_thread.start()
+            second_thread.join(timeout=2)
+            self.assertFalse(second_thread.is_alive())
+            release_first_prompt.set()
+            first_thread.join(timeout=2)
+            self.assertFalse(first_thread.is_alive())
+
+        self.assertEqual(errors, [])
+        self.assertEqual(set(results), {"first", "second"})
+        self.assertNotEqual(
+            agent_ids[first_finding.finding_id],
+            agent_ids[second_finding.finding_id],
+        )
+        self.assertEqual(graph_client.get_user_by_upn.call_count, 2)
+        self.assertEqual(graph_client.list_direct_group_memberships.call_count, 2)
+
+    def test_investigation_fails_closed_when_any_enabled_tool_is_not_invoked(
+        self,
+    ) -> None:
+        finding = parse_findings(synthetic_demo_document())[0]
+        all_tool_names = (
+            "get_entra_user_status",
+            "get_entra_group_memberships",
+            "get_sailpoint_provisioning_history",
+        )
+
+        for invoked_count in (0, 1, 2):
+            with self.subTest(invoked_count=invoked_count):
+                graph_client = _configured_graph_client(finding)
+                repository = Mock()
+                repository.get_events.return_value = ()
+                audit_events = []
+                invoked_names = set(all_tool_names[:invoked_count])
+                investigator = IdentityInvestigator(
+                    model="test-model",
+                    graph_client=graph_client,
+                    provisioning_repository=repository,
+                    run_sync=_run_after_invoking_tools(
+                        finding.finding_id,
+                        tool_names=invoked_names,
+                    ),
+                    audit_sink=audit_events.append,
+                )
+
+                with self.assertRaisesRegex(
+                    InvestigationError, "required evidence tool.*not invoked"
+                ) as raised:
+                    investigator.investigate(finding)
+
+                self.assertEqual(len(audit_events), invoked_count)
+                error_text = str(raised.exception)
+                for tool_name in all_tool_names[invoked_count:]:
+                    self.assertIn(tool_name, error_text)
+                self.assertNotIn(finding.identity["correlation_upn"], error_text)
+                self.assertNotIn(finding.identity["id"], error_text)
+
+    def test_typed_failed_evidence_counts_as_invoked_not_retrieved(self) -> None:
+        from graph_client import GraphRequestError
+
+        finding = parse_findings(synthetic_demo_document())[0]
+        graph_client = _configured_graph_client(finding)
+        graph_client.get_user_by_upn.side_effect = GraphRequestError("sanitized failure")
+        audit_events = []
+
+        report = IdentityInvestigator(
+            model="test-model",
+            graph_client=graph_client,
+            run_sync=_run_after_invoking_tools(finding.finding_id),
+            audit_sink=audit_events.append,
+        ).investigate(finding)
+
+        facts = " ".join(report.observed_facts)
+        self.assertIn("account-status lookup returned failed", facts)
+        self.assertIn("saved detector snapshot was preserved", facts)
+        self.assertNotIn("account_enabled=false", facts)
+        self.assertEqual(len(audit_events), 2)
+        self.assertEqual(audit_events[0].retrieval_status, "failed")
 
     def test_synthetic_fixture_path_is_application_owned(self) -> None:
         self.assertEqual(
@@ -267,6 +453,136 @@ class IdentityInvestigatorTests(unittest.TestCase):
         self.assertTrue(audit_events[0].graph_request_performed)
         for sensitive_value in secret_values:
             self.assertNotIn(sensitive_value, serialized_event)
+
+    def test_unexpected_graph_exceptions_emit_exactly_one_sanitized_audit_event(
+        self,
+    ) -> None:
+        finding = parse_findings(synthetic_demo_document())[0]
+        sensitive_exception = (
+            "unexpected for jdoe@example.invalid "
+            "Bearer secret-access-token"
+        )
+        cases = (
+            (
+                build_entra_user_status_tool,
+                "get_user_by_upn",
+                "get_entra_user_status",
+            ),
+            (
+                build_entra_group_memberships_tool,
+                "list_direct_group_memberships",
+                "get_entra_group_memberships",
+            ),
+        )
+
+        for builder, method_name, expected_tool_name in cases:
+            with self.subTest(tool_name=expected_tool_name):
+                graph_client = Mock()
+                getattr(graph_client, method_name).side_effect = RuntimeError(
+                    sensitive_exception
+                )
+                audit_events = []
+                tool = builder(
+                    finding,
+                    graph_client,
+                    audit_sink=audit_events.append,
+                )
+                context = ToolContext(
+                    context=None,
+                    tool_name=tool.name,
+                    tool_call_id="unexpected-exception",
+                    tool_arguments="{}",
+                )
+
+                with self.assertRaises(RuntimeError):
+                    asyncio.run(tool.on_invoke_tool(context, "{}"))
+
+                self.assertEqual(len(audit_events), 1)
+                event = audit_events[0]
+                self.assertEqual(event.tool_name, expected_tool_name)
+                self.assertEqual(event.retrieval_status, "failed")
+                self.assertEqual(event.access_kind, "graph_request")
+                self.assertTrue(event.graph_request_performed)
+                serialized = event.model_dump_json()
+                self.assertNotIn("jdoe@", serialized)
+                self.assertNotIn("secret-access-token", serialized)
+
+    def test_audit_sink_failure_prevents_cache_and_retries_every_source(self) -> None:
+        finding = parse_findings(synthetic_demo_document())[0]
+        status_client = _configured_graph_client(finding)
+        group_client = _configured_graph_client(finding)
+        repository = Mock()
+        repository.get_events.return_value = ()
+        cases = (
+            (
+                build_entra_user_status_tool,
+                status_client,
+                status_client.get_user_by_upn,
+            ),
+            (
+                build_entra_group_memberships_tool,
+                group_client,
+                group_client.list_direct_group_memberships,
+            ),
+            (
+                build_sailpoint_provisioning_history_tool,
+                repository,
+                repository.get_events,
+            ),
+        )
+
+        for builder, dependency, source_method in cases:
+            with self.subTest(builder=builder.__name__):
+                audit_sink = Mock(side_effect=RuntimeError("audit unavailable"))
+                evidence_sink = Mock()
+                tool = builder(
+                    finding,
+                    dependency,
+                    audit_sink=audit_sink,
+                    evidence_sink=evidence_sink,
+                )
+                context = ToolContext(
+                    context=None,
+                    tool_name=tool.name,
+                    tool_call_id="audit-failure",
+                    tool_arguments="{}",
+                )
+
+                for _attempt in range(2):
+                    with self.assertRaisesRegex(RuntimeError, "audit unavailable"):
+                        asyncio.run(tool.on_invoke_tool(context, "{}"))
+
+                self.assertEqual(source_method.call_count, 2)
+                self.assertEqual(audit_sink.call_count, 2)
+                evidence_sink.assert_not_called()
+
+    def test_missing_default_audit_configuration_fails_all_tools_closed(self) -> None:
+        finding = parse_findings(synthetic_demo_document())[0]
+        status_client = _configured_graph_client(finding)
+        group_client = _configured_graph_client(finding)
+        repository = Mock()
+        repository.get_events.return_value = ()
+        cases = (
+            (build_entra_user_status_tool, status_client),
+            (build_entra_group_memberships_tool, group_client),
+            (build_sailpoint_provisioning_history_tool, repository),
+        )
+
+        for builder, dependency in cases:
+            with self.subTest(builder=builder.__name__):
+                evidence_sink = Mock()
+                tool = builder(finding, dependency, evidence_sink=evidence_sink)
+                context = ToolContext(
+                    context=None,
+                    tool_name=tool.name,
+                    tool_call_id="missing-audit-configuration",
+                    tool_arguments="{}",
+                )
+
+                with self.assertRaisesRegex(AuditDeliveryError, "not configured"):
+                    asyncio.run(tool.on_invoke_tool(context, "{}"))
+
+                evidence_sink.assert_not_called()
 
     def test_bound_group_tool_caches_and_emits_sanitized_audit_events(self) -> None:
         finding = parse_findings(synthetic_demo_document())[0]
@@ -388,23 +704,20 @@ class IdentityInvestigatorTests(unittest.TestCase):
         finding = parse_findings(synthetic_demo_document())[0]
         repository = Mock()
 
-        with self.assertRaisesRegex(ValueError, "restricted"):
-            build_sailpoint_provisioning_history_tool(
-                replace(finding, rule_id="AISL-OTHER-001"),
-                repository,
+        with self.assertRaisesRegex(ValueError, "rule is not authorized"):
+            authorize_investigation_finding(
+                replace(finding, rule_id="AISL-OTHER-001")
             )
-        with self.assertRaisesRegex(ValueError, "restricted"):
-            build_sailpoint_provisioning_history_tool(
-                replace(finding, source="Untrusted SailPoint"),
-                repository,
+        with self.assertRaisesRegex(ValueError, "source is not authorized"):
+            authorize_investigation_finding(
+                replace(finding, source="Untrusted SailPoint")
             )
         with self.assertRaisesRegex(ValueError, "target conflicts"):
-            build_sailpoint_provisioning_history_tool(
-                replace(finding, target="Different Directory"),
-                repository,
+            authorize_investigation_finding(
+                replace(finding, target="Different Directory")
             )
         with self.assertRaisesRegex(ValueError, "malformed MOCK identity ID"):
-            build_sailpoint_provisioning_history_tool(
+            authorize_investigation_finding(
                 replace(
                     finding,
                     identity={
@@ -412,8 +725,7 @@ class IdentityInvestigatorTests(unittest.TestCase):
                         "display_name": finding.identity["display_name"],
                         "correlation_upn": finding.identity["correlation_upn"],
                     },
-                ),
-                repository,
+                )
             )
 
         repository.get_events.assert_not_called()
@@ -448,10 +760,7 @@ class IdentityInvestigatorTests(unittest.TestCase):
         for conflicting in conflicts:
             with self.subTest(identity=conflicting.identity):
                 with self.assertRaisesRegex(ValueError, "registry"):
-                    build_sailpoint_provisioning_history_tool(
-                        conflicting,
-                        repository,
-                    )
+                    authorize_investigation_finding(conflicting)
 
         repository.get_events.assert_not_called()
 
@@ -507,8 +816,12 @@ class IdentityInvestigatorTests(unittest.TestCase):
                 source=SYNTHETIC_PROVISIONING_SOURCE,
             ),
         )
-        first_tool = build_sailpoint_provisioning_history_tool(finding, repository)
-        second_tool = build_sailpoint_provisioning_history_tool(finding, repository)
+        first_tool = build_sailpoint_provisioning_history_tool(
+            finding, repository, audit_sink=lambda _event: None
+        )
+        second_tool = build_sailpoint_provisioning_history_tool(
+            finding, repository, audit_sink=lambda _event: None
+        )
 
         for tool in (first_tool, second_tool):
             context = ToolContext(
@@ -625,6 +938,80 @@ class IdentityInvestigatorTests(unittest.TestCase):
         self.assertIn("synthetic_fixture_record_only", combined)
         self.assertNotIn("mock-prov-observed-fact", combined)
         self.assertNotIn(finding.identity["id"], combined)
+
+    def test_snapshot_and_refreshed_state_conflicts_preserve_both_timestamps(
+        self,
+    ) -> None:
+        finding = parse_findings(synthetic_demo_document())[0]
+        refreshed_at = "2026-11-17T15:45:00Z"
+
+        for snapshot_enabled, refreshed_enabled in ((True, False), (False, True)):
+            with self.subTest(
+                snapshot_enabled=snapshot_enabled,
+                refreshed_enabled=refreshed_enabled,
+            ):
+                scenario_finding = replace(
+                    finding,
+                    observed_states={
+                        **finding.observed_states,
+                        "entra_account_enabled": snapshot_enabled,
+                    },
+                )
+                status = EntraUserStatusEvidence(
+                    source="Microsoft Entra ID",
+                    account_enabled=refreshed_enabled,
+                    retrieval_status="retrieved",
+                    retrieved_at=refreshed_at,
+                )
+
+                combined = " ".join(
+                    _build_account_status_facts(scenario_finding, status)
+                )
+
+                self.assertIn(
+                    f"account_enabled={str(snapshot_enabled).lower()}", combined
+                )
+                self.assertIn(
+                    f"account_enabled={str(refreshed_enabled).lower()}", combined
+                )
+                self.assertIn(finding.detected_at, combined)
+                self.assertIn(refreshed_at, combined)
+                self.assertIn("conflicted with the snapshot", combined)
+                self.assertIn("No cause or remediation is inferred", combined)
+
+    def test_failed_refresh_preserves_known_detector_snapshot(self) -> None:
+        finding = parse_findings(synthetic_demo_document())[0]
+        status = EntraUserStatusEvidence(
+            source="Microsoft Entra ID",
+            account_enabled=None,
+            retrieval_status="failed",
+            retrieved_at="2026-11-17T15:45:00Z",
+        )
+
+        combined = " ".join(_build_account_status_facts(finding, status))
+
+        self.assertIn("account_enabled=true", combined)
+        self.assertIn(finding.detected_at, combined)
+        self.assertIn("lookup returned failed", combined)
+        self.assertIn("snapshot was preserved", combined)
+        self.assertNotIn("account_enabled=false", combined)
+        self.assertNotIn("remediation occurred", combined)
+
+    def test_missing_refresh_never_becomes_a_current_state_claim(self) -> None:
+        finding = parse_findings(synthetic_demo_document())[0]
+        status = EntraUserStatusEvidence(
+            source="Microsoft Entra ID",
+            account_enabled=None,
+            retrieval_status="not_found",
+            retrieved_at="2026-11-17T15:45:00Z",
+        )
+
+        combined = " ".join(_build_account_status_facts(finding, status))
+
+        self.assertIn("lookup returned not_found", combined)
+        self.assertIn("snapshot was preserved", combined)
+        self.assertIn("no current-state conclusion was added", combined)
+        self.assertNotIn("account_enabled=false", combined)
 
     def test_investigator_rejects_mismatched_finding_id(self) -> None:
         finding = parse_findings(synthetic_demo_document())[0]

@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import io
 import json
-import logging
 import unittest
 from datetime import datetime, timezone
 
 from pydantic import ValidationError
 
 from tool_audit import (
-    AUDIT_LOGGER_NAME,
+    AuditDeliveryError,
     ToolExecutionAuditEvent,
     build_tool_audit_event,
     configure_tool_audit_logging,
@@ -21,54 +20,77 @@ TEST_TIME = datetime(2026, 10, 26, 19, 5, tzinfo=timezone.utc)
 
 
 class ToolAuditTests(unittest.TestCase):
-    def test_application_logger_emits_only_allowlisted_fields(self) -> None:
+    def test_configured_stream_sink_emits_only_allowlisted_fields(self) -> None:
         stream = io.StringIO()
-        logger = logging.getLogger(AUDIT_LOGGER_NAME)
-        original_handlers = list(logger.handlers)
-        original_level = logger.level
-        original_propagate = logger.propagate
-        try:
-            logger.handlers.clear()
-            configure_tool_audit_logging(stream=stream)
-            event = build_tool_audit_event(
-                retrieval_status="retrieved",
-                from_cache=False,
-                clock=lambda: TEST_TIME,
-            )
+        audit_sink = configure_tool_audit_logging(stream=stream)
+        event = build_tool_audit_event(
+            retrieval_status="retrieved",
+            from_cache=False,
+            clock=lambda: TEST_TIME,
+        )
 
+        audit_sink(event)
+
+        serialized = stream.getvalue().strip()
+        payload = json.loads(serialized)
+        self.assertEqual(
+            set(payload),
+            {
+                "event_type",
+                "tool_name",
+                "retrieval_status",
+                "timestamp_utc",
+                "access_kind",
+                "from_cache",
+                "graph_request_performed",
+                "local_fixture_read_performed",
+            },
+        )
+        self.assertEqual(payload["retrieval_status"], "retrieved")
+        self.assertEqual(payload["access_kind"], "graph_request")
+        self.assertTrue(payload["graph_request_performed"])
+        self.assertFalse(payload["local_fixture_read_performed"])
+        for forbidden in (
+            "jdoe@example.invalid",
+            "Fictional Person",
+            "directory-object-id",
+            "secret-access-token",
+            "sk-test-api-key",
+        ):
+            self.assertNotIn(forbidden, serialized)
+
+    def test_missing_configuration_fails_closed(self) -> None:
+        event = build_tool_audit_event(
+            retrieval_status="retrieved",
+            from_cache=False,
+            clock=lambda: TEST_TIME,
+        )
+
+        with self.assertRaisesRegex(AuditDeliveryError, "not configured"):
             emit_tool_audit_event(event)
 
-            serialized = stream.getvalue().strip()
-            payload = json.loads(serialized)
-            self.assertEqual(
-                set(payload),
-                {
-                    "event_type",
-                    "tool_name",
-                    "retrieval_status",
-                    "timestamp_utc",
-                    "access_kind",
-                    "from_cache",
-                    "graph_request_performed",
-                    "local_fixture_read_performed",
-                },
-            )
-            self.assertEqual(payload["retrieval_status"], "retrieved")
-            self.assertEqual(payload["access_kind"], "graph_request")
-            self.assertTrue(payload["graph_request_performed"])
-            self.assertFalse(payload["local_fixture_read_performed"])
-            for forbidden in (
-                "jdoe@example.invalid",
-                "Fictional Person",
-                "directory-object-id",
-                "secret-access-token",
-                "sk-test-api-key",
-            ):
-                self.assertNotIn(forbidden, serialized)
-        finally:
-            logger.handlers[:] = original_handlers
-            logger.setLevel(original_level)
-            logger.propagate = original_propagate
+    def test_stream_write_or_flush_failure_is_observable(self) -> None:
+        class WriteFailingStream(io.StringIO):
+            def write(self, _value: str) -> int:
+                raise OSError("synthetic write failure with secret-write-value")
+
+        class FlushFailingStream(io.StringIO):
+            def flush(self) -> None:
+                raise OSError("synthetic flush failure with secret-flush-value")
+
+        event = build_tool_audit_event(
+            retrieval_status="retrieved",
+            from_cache=False,
+            clock=lambda: TEST_TIME,
+        )
+
+        for stream in (WriteFailingStream(), FlushFailingStream()):
+            with self.subTest(stream=type(stream).__name__):
+                audit_sink = configure_tool_audit_logging(stream=stream)
+                with self.assertRaises(AuditDeliveryError) as raised:
+                    audit_sink(event)
+
+                self.assertNotIn("secret-", str(raised.exception))
 
     def test_cached_event_explicitly_records_no_graph_request(self) -> None:
         event = build_tool_audit_event(

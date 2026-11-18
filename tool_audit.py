@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import logging
 import sys
+import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Literal, Self, TextIO
@@ -11,8 +11,6 @@ from typing import Literal, Self, TextIO
 from pydantic import BaseModel, ConfigDict, model_validator
 
 
-AUDIT_LOGGER_NAME = "agentic_patrol.tool_audit"
-_AUDIT_HANDLER_MARKER = "_agentic_patrol_audit_handler"
 ToolName = Literal[
     "get_entra_user_status",
     "get_entra_group_memberships",
@@ -65,6 +63,31 @@ class ToolExecutionAuditEvent(BaseModel):
 AuditSink = Callable[[ToolExecutionAuditEvent], None]
 
 
+class AuditDeliveryError(RuntimeError):
+    """Raised when a sanitized process-local audit event cannot be delivered."""
+
+
+class _StreamAuditSink:
+    """Synchronously write and flush one sanitized JSON event per invocation."""
+
+    def __init__(self, stream: TextIO) -> None:
+        self._stream = stream
+        self._lock = threading.Lock()
+
+    def __call__(self, event: ToolExecutionAuditEvent) -> None:
+        payload = event.model_dump_json() + "\n"
+        try:
+            with self._lock:
+                written = self._stream.write(payload)
+                if written is not None and written != len(payload):
+                    raise OSError("The audit stream accepted only part of the event.")
+                self._stream.flush()
+        except Exception as exc:
+            raise AuditDeliveryError(
+                "The sanitized audit event could not be delivered."
+            ) from exc
+
+
 def build_tool_audit_event(
     *,
     tool_name: ToolName = "get_entra_user_status",
@@ -99,19 +122,16 @@ def build_tool_audit_event(
 
 
 def emit_tool_audit_event(event: ToolExecutionAuditEvent) -> None:
-    """Emit only the typed, sanitized event through the dedicated audit logger."""
-    logging.getLogger(AUDIT_LOGGER_NAME).info(event.model_dump_json())
+    """Fail closed when a live caller did not provide an explicit audit sink."""
+    del event
+    raise AuditDeliveryError("A process-local audit sink is not configured.")
 
 
-def configure_tool_audit_logging(*, stream: TextIO | None = None) -> None:
-    """Make live CLI audit events independently observable as JSON on stderr."""
-    logger = logging.getLogger(AUDIT_LOGGER_NAME)
-    if not any(
-        getattr(handler, _AUDIT_HANDLER_MARKER, False) for handler in logger.handlers
-    ):
-        handler = logging.StreamHandler(stream or sys.stderr)
-        handler.setFormatter(logging.Formatter("%(message)s"))
-        setattr(handler, _AUDIT_HANDLER_MARKER, True)
-        logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
-    logger.propagate = False
+def configure_tool_audit_logging(*, stream: TextIO | None = None) -> AuditSink:
+    """Return an explicit process-local JSON sink with observable write failures.
+
+    Successful return from the sink means that the event was written and flushed to
+    the configured process stream. It does not provide durable or tamper-evident
+    retention.
+    """
+    return _StreamAuditSink(stream or sys.stderr)

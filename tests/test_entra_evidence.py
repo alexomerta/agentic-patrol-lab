@@ -108,6 +108,39 @@ class EntraEvidenceTests(unittest.TestCase):
                 retrieved_at="2026-10-26T14:15:00Z",
             )
 
+    def test_retrieved_evidence_requires_boolean_account_state(self) -> None:
+        for malformed_value in (None, "true", 1, 0):
+            with self.subTest(account_enabled=malformed_value):
+                with self.assertRaises(ValidationError):
+                    EntraUserStatusEvidence(
+                        source="Microsoft Entra ID",
+                        account_enabled=malformed_value,
+                        retrieval_status="retrieved",
+                        retrieved_at="2026-10-26T14:15:00Z",
+                    )
+
+    def test_missing_or_malformed_graph_account_state_fails_closed(self) -> None:
+        malformed_values = (None, "true", 1, 0)
+        for malformed_value in malformed_values:
+            with self.subTest(accountEnabled=malformed_value):
+                graph_client = Mock()
+                graph_client.get_user_by_upn.return_value = GraphUser.from_graph(
+                    {
+                        "userPrincipalName": AUTHORIZED_UPN,
+                        "accountEnabled": malformed_value,
+                    }
+                )
+
+                evidence = get_entra_user_status(
+                    graph_client,
+                    authorized_upn=AUTHORIZED_UPN,
+                    requested_upn=AUTHORIZED_UPN,
+                    clock=lambda: TEST_TIME,
+                )
+
+                self.assertEqual(evidence.retrieval_status, "failed")
+                self.assertIsNone(evidence.account_enabled)
+
     def test_safe_serialization_contains_only_allowlisted_evidence(self) -> None:
         graph_client = Mock()
         graph_client.get_user_by_upn.return_value = GraphUser(

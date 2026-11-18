@@ -19,6 +19,18 @@ LEGACY_CONFIRMED_VIOLATION = "confirmed violation"
 # Preserve the old import name while making newly emitted findings unambiguous.
 CONFIRMED_VIOLATION = CONFIRMED_RULE_MATCH
 NEEDS_INVESTIGATION = "needs investigation"
+REASON_MISSING_UPN = "The terminated identity has no Entra UPN for correlation."
+REASON_NO_MATCH = "No Microsoft Entra account exactly matched the normalized UPN."
+REASON_AMBIGUOUS_MATCH = (
+    "Multiple Microsoft Entra accounts matched the normalized UPN."
+)
+REASON_CONFIRMED_RULE_MATCH = (
+    "The MOCK SailPoint lifecycle state is terminated and the matched Microsoft "
+    "Entra account is enabled."
+)
+REASON_STATUS_UNAVAILABLE = (
+    "The matched Microsoft Entra account status is unavailable."
+)
 
 
 def normalize_upn(value: str | None) -> str | None:
@@ -89,7 +101,7 @@ def detect_lifecycle_state_risks(
                     detected_at,
                     severity="medium",
                     classification=NEEDS_INVESTIGATION,
-                    reason="The terminated identity has no Entra UPN for correlation.",
+                    reason=REASON_MISSING_UPN,
                 )
             )
         elif not matches:
@@ -100,7 +112,7 @@ def detect_lifecycle_state_risks(
                     detected_at,
                     severity="medium",
                     classification=NEEDS_INVESTIGATION,
-                    reason="No Microsoft Entra account exactly matched the normalized UPN.",
+                    reason=REASON_NO_MATCH,
                 )
             )
         elif len(matches) > 1:
@@ -111,7 +123,7 @@ def detect_lifecycle_state_risks(
                     detected_at,
                     severity="medium",
                     classification=NEEDS_INVESTIGATION,
-                    reason="Multiple Microsoft Entra accounts matched the normalized UPN.",
+                    reason=REASON_AMBIGUOUS_MATCH,
                 )
             )
         elif matches[0].account_enabled is True:
@@ -122,10 +134,7 @@ def detect_lifecycle_state_risks(
                     detected_at,
                     severity="high",
                     classification=CONFIRMED_RULE_MATCH,
-                    reason=(
-                        "The MOCK SailPoint lifecycle state is terminated and the "
-                        "matched Microsoft Entra account is enabled."
-                    ),
+                    reason=REASON_CONFIRMED_RULE_MATCH,
                 )
             )
         elif matches[0].account_enabled is None:
@@ -136,7 +145,7 @@ def detect_lifecycle_state_risks(
                     detected_at,
                     severity="medium",
                     classification=NEEDS_INVESTIGATION,
-                    reason="The matched Microsoft Entra account status is unavailable.",
+                    reason=REASON_STATUS_UNAVAILABLE,
                 )
             )
 
