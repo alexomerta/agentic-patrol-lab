@@ -267,8 +267,11 @@ workflow, ticketing integration, or remediation mechanism.
 Before public release, the repository still requires a complete historical Git
 secret and identifier review. Replacing identifiers in the current
 `.env.example` does not remove earlier values from Git history. Durable audit
-storage, CI, locked dependencies, a fuller offline end-to-end demo, `LICENSE`, and
-`SECURITY.md` are deferred Milestone 7B/7C work.
+storage, CI, locked dependencies, `LICENSE`, and `SECURITY.md` are deferred
+publication work. The implemented offline end-to-end simulation exercises
+production authorization, tools, audit ordering, completeness, and report
+finalization, but its Graph transport and model runner are simulated and do not
+validate real provider behavior.
 
 See [Architecture](architecture.md), [Data provenance](data-provenance.md), and
 [Architectural decisions](decisions.md).

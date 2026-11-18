@@ -167,9 +167,10 @@ demonstration rather than presenting it as a simulated live investigation.
 provenance, and mandatory approval without credentials or external services.
 
 **Tradeoff.** It does not demonstrate agent execution, authorization-context
-construction, evidence tools, audit delivery, caching, or completeness. A fuller
-offline end-to-end simulation is deferred to Milestone 7B/7C rather than being
-invented in documentation.
+construction, evidence tools, audit delivery, caching, or completeness. Those
+control paths are demonstrated separately by `offline_investigation_demo.py`,
+whose Graph transport and model runner are explicitly simulated. The scripted
+runner does not demonstrate LLM reasoning or real provider behavior.
 
 See [Architecture](architecture.md), [Security model](security-model.md), and
 [Data provenance](data-provenance.md).

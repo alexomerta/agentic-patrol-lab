@@ -90,6 +90,33 @@ flowchart TB
 
         DemoFinding --> DemoParser --> DemoReport --> DemoOutput
     end
+
+    subgraph OfflineE2E["Separate end-to-end offline simulation"]
+        E2EFinding["Canonical synthetic finding"]
+        E2EContext["Production parser + registry authorization"]
+        E2EAgent["Real SDK Agent + production investigator"]
+        E2ERunner["Deterministic scripted runner<br/>not an LLM"]
+        E2ETools["Three real zero-argument<br/>evidence tool closures"]
+        E2EGraph["Strict in-memory Graph transport<br/>no network"]
+        E2EFixture["Fixed local MOCK/SYNTHETIC fixture"]
+        E2EAudit["Real process-local audit sink"]
+        E2EAccepted["Evidence acceptance + cache<br/>completeness state"]
+        E2EModelReport["Typed simulated response<br/>advisory narrative"]
+        E2EFacts["Application-generated facts<br/>typed final validation"]
+        E2EOutput["Text or JSON<br/>human review required"]
+
+        E2EFinding --> E2EContext --> E2EAgent
+        E2EAgent -->|"passed to injected run_sync"| E2ERunner
+        E2EAgent -. "exposes bound tools" .-> E2ETools
+        E2ERunner -. "invokes" .-> E2ETools
+        E2ETools -->|"simulated GET"| E2EGraph
+        E2ETools -->|"fixed-path read"| E2EFixture
+        E2ETools --> E2EAudit
+        E2EAudit --> E2EAccepted --> E2EFacts
+        E2ERunner --> E2EModelReport
+        E2EModelReport --> E2EOutput
+        E2EFacts --> E2EOutput
+    end
 ```
 
 The Mermaid arrows show dependency, execution order, or data flow, not network
@@ -283,6 +310,39 @@ It also does not construct `IdentityInvestigator`, build tools, authorize agains
 the runtime registry, read the provisioning fixture, exercise caching, or emit an
 audit event. It is a report-format demonstration, not an offline end-to-end agent
 simulation.
+
+## End-to-end offline investigation simulation
+
+The separate end-to-end commands are:
+
+```bash
+python offline_investigation_demo.py
+python offline_investigation_demo.py --json
+```
+
+This path parses and authorizes the canonical synthetic finding, constructs the
+production `IdentityInvestigator` and real Agents SDK `Agent`, invokes all three
+real finding-bound tool closures, reads the fixed synthetic provisioning fixture,
+uses the real audit-before-acceptance and completeness paths, rebuilds observed
+facts in application code, and validates the final typed report. The status tool
+is invoked a second time by an explicitly labeled harness cache probe, producing
+one simulated source read followed by one cache hit.
+
+The external boundaries are simulated. `GraphClient` receives a strict in-memory
+GET-only session, so no Microsoft Graph network request occurs. `Runner.run_sync`
+is replaced by a deterministic scripted runner that invokes the real tool closures
+and returns a typed simulated response; it is not an LLM execution. The command
+does not load `.env`, authenticate with MSAL, inspect an OpenAI API key, or contact
+OpenAI or SailPoint. Its sanitized audit stream is still only process-local and is
+not durable or tamper-evident.
+
+The offline simulation deliberately retains the production audit schema. Therefore
+`access_kind="graph_request"` means that the real `GraphClient` invoked the
+in-memory transport, and `graph_request_performed=true` records that simulated
+transport call rather than external Microsoft Graph HTTP. A raw audit event alone
+does not prove external Graph access. The CLI's explicit simulation metadata must
+remain attached when offline audit output is presented or interpreted; live audit
+semantics are not relabeled or weakened.
 
 ## Offline evaluation foundation
 

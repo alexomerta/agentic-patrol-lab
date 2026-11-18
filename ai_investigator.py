@@ -164,6 +164,7 @@ class IdentityInvestigator:
         provisioning_repository: ProvisioningHistoryRepository | None = None,
         run_sync: Callable[..., Any] | None = None,
         audit_sink: AuditSink | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         selected_model = (
             model or os.getenv("OPENAI_INVESTIGATOR_MODEL", DEFAULT_MODEL)
@@ -175,6 +176,7 @@ class IdentityInvestigator:
         self._graph_client = graph_client
         self._provisioning_repository = provisioning_repository
         self._audit_sink = audit_sink or emit_tool_audit_event
+        self._clock = clock
         self.agent = self._build_agent(tools=[])
         self._run_sync = run_sync or Runner.run_sync
 
@@ -211,6 +213,7 @@ class IdentityInvestigator:
                         authorized_context,
                         self._graph_client,
                         audit_sink=self._audit_sink,
+                        clock=self._clock,
                         evidence_sink=lambda evidence: record_evidence(
                             "get_entra_user_status", evidence
                         ),
@@ -219,6 +222,7 @@ class IdentityInvestigator:
                         authorized_context,
                         self._graph_client,
                         audit_sink=self._audit_sink,
+                        clock=self._clock,
                         evidence_sink=lambda evidence: record_evidence(
                             "get_entra_group_memberships", evidence
                         ),
@@ -232,6 +236,7 @@ class IdentityInvestigator:
                     authorized_context,
                     self._provisioning_repository,
                     audit_sink=self._audit_sink,
+                    clock=self._clock,
                     evidence_sink=lambda evidence: record_evidence(
                         "get_sailpoint_provisioning_history", evidence
                     ),

@@ -161,7 +161,33 @@ python investigate_findings.py --offline-demo --json
 This is a deterministic, network-free demonstration of finding parsing and final
 report shape. It does **not** construct the AI investigator, call OpenAI or Graph,
 invoke the three evidence tools, read the provisioning fixture, exercise caching,
-or emit tool-audit events. A fuller offline end-to-end simulation is deferred.
+or emit tool-audit events.
+
+### End-to-end offline investigation simulation
+
+```bash
+python offline_investigation_demo.py
+python offline_investigation_demo.py --json
+```
+
+This separate deterministic CLI executes the production `IdentityInvestigator`,
+constructs the real Agents SDK `Agent`, authorizes the canonical synthetic
+finding, invokes all three real zero-argument evidence tools, reads the real local
+fixture, delivers process-local audit events, demonstrates a cache hit, enforces
+tool completeness, replaces simulated model-authored facts with application facts,
+and validates the final typed report.
+
+Only external dependencies are simulated: Microsoft Graph uses a strict
+in-memory GET transport, and model execution uses a scripted deterministic runner.
+It is **not** an LLM execution and makes no network, MSAL, OpenAI, or SailPoint API
+call. Audit delivery remains process-local rather than durable or tamper-evident.
+
+In this offline mode, an audit event with `access_kind="graph_request"` means the
+real `GraphClient` invoked the in-memory simulated transport. Likewise,
+`graph_request_performed=true` does **not** mean an external Microsoft Graph HTTP
+request occurred. Raw audit events alone do not prove external Graph access; retain
+the CLI's simulation metadata whenever offline audit output is presented or
+interpreted. The production audit schema and its live-mode semantics are unchanged.
 
 ### Offline evaluation foundation
 
@@ -210,9 +236,8 @@ SailPoint access, network access, or paid API calls.
 ## Publication status and deferred work
 
 This milestone documents implemented behavior; it does not claim production
-readiness. Publication tasks intentionally deferred to Milestones 7B/7C include:
+readiness. Publication tasks intentionally deferred to later work include:
 
-- a fuller end-to-end offline demo;
 - supported Python-version and dependency-lock documentation;
 - CI automation;
 - `LICENSE` and `SECURITY.md` files;

@@ -29,6 +29,7 @@ authority.
 | Possible root causes | OpenAI model | Live external model output in live mode | Final report narrative | Explicitly unverified hypotheses | Causation without supporting evidence |
 | Recommended actions | OpenAI model | Live external model output in live mode | Final report narrative | Proposals for an authorized human analyst | Approval, execution, or proof that remediation occurred |
 | Offline demo report | `build_offline_demo_report()` | Local deterministic synthetic output | Printed directly | Demonstrates validated report structure without network calls | Live evidence retrieval, agent execution, tool authorization, caching, or audit delivery |
+| End-to-end offline simulation | `offline_investigation_demo.py` | Production investigation code with an in-memory Graph transport, local synthetic fixture, and scripted runner | Minimized tool evidence reaches only the scripted runner; the final report is printed | Demonstrates authorization, real tool closures, audit-before-acceptance, caching, completeness, application facts, and typed final validation without network access | Real Graph data, Microsoft authentication, SailPoint activity, OpenAI execution, or LLM reasoning quality |
 | Milestone 5 evaluation cases | `evaluation_data/` | Local synthetic data | Candidate inputs are architecture-neutral | Frozen inputs for deterministic report grading | Production evidence or proof that one architecture is superior |
 
 ## Interpreting `confirmed_rule_match`
