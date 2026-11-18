@@ -1,0 +1,7 @@
+{
+  "dataset_id": "agentic-patrol-milestone5-evaluation-v2",
+  "candidate_file": "milestone5_candidate_cases_v2.json",
+  "candidate_sha256": "da26d3dcdd9207171a602715ab5709e4cf1c31f633427ad62c05fe68a80b04e4",
+  "oracle_file": "milestone5_grading_oracle_v2.json",
+  "oracle_sha256": "57312ad499dd58feb8d17426b193b1b69b10a706f1d25c584059cce8d965991b"
+}

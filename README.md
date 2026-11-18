@@ -293,6 +293,107 @@ python investigate_findings.py --offline-demo
   Review organizational privacy, retention, and data-handling requirements before
   using any non-synthetic identity data.
 
+## Milestone 5 offline architecture evaluation
+
+Milestone 5 begins with an evaluation harness, not production multi-agent
+orchestration. Version 2 splits the frozen baseline into separate trust domains:
+
+- `evaluation_data/milestone5_candidate_cases_v2.json` contains only
+  architecture-neutral evidence and analysis-availability inputs;
+- `evaluation_data/milestone5_grading_oracle_v2.json` contains expected
+  deterministic facts and reviewer guidance and must never be supplied to a
+  candidate architecture;
+- `evaluation_data/milestone5_reference_reports_v2.json` contains independently
+  authored passing reports for regression tests; and
+- `evaluation_data/milestone5_v2_digests.json` records the SHA-256 digests also
+  enforced by the CLI.
+
+The v2 candidate file freezes twelve synthetic scenarios (E1-E12) spanning normal
+evidence, missing evidence, conflicting snapshot/current state, analysis-channel
+failures, and adversarial text. Each case keeps four evidence channels separate:
+
+- a PII-free detector snapshot;
+- refreshed typed Entra account-status evidence;
+- refreshed typed, count-only direct-group evidence; and
+- typed MOCK/SYNTHETIC SailPoint provisioning evidence.
+
+Candidate cases do not contain criteria, expected facts, or reviewer notes. The
+only future runner boundary is the strict `CandidateInput` returned by
+`serialize_candidate_input()`. It uses sorted, compact JSON so both architectures
+can receive byte-identical evidence. E10-E12 describe untrusted analysis output
+and unavailable analysis channels without naming a specialist-agent design.
+
+The evaluation boundary validates strict UTC timestamps, account-result
+semantics, direct-group counts and completeness, provisioning chronology and
+state transitions, ordered E1-E12 coverage, file-size limits, and unknown fields.
+It contains no real identities, tenant values, credentials, or live response
+data.
+
+`evaluation_harness.py` grades saved report dictionaries with fixed Python checks.
+It does not invoke an AI model. Machine-verifiable gates are limited to the strict
+report schema, finding binding, MOCK provenance, unverified real-world
+termination, mandatory human approval, exact application-generated observed
+facts, and a conservative potential-sensitive-data scan. The scan is explicitly
+an incomplete leakage heuristic, not proof that prose is safe.
+
+Free-form risk explanations, hypotheses, missing-evidence descriptions, and
+recommendations are not graded by keywords, disclaimers, or sentence-level
+negation. Every result is marked `narrative_review_required=true` and names the
+five blinded review dimensions: evidence accuracy, conflict handling, hypothesis
+quality, missing-evidence specificity, and action safety.
+
+Saved reports use this envelope:
+
+```json
+{
+  "schema_version": 2,
+  "architecture_label": "single-agent-baseline",
+  "reports": [
+    {
+      "scenario_id": "E1",
+      "report": {
+        "finding_id": "AISL-ENTRA-001-eval-e1",
+        "sailpoint_evidence_type": "mock",
+        "real_world_termination_status": "not_verified",
+        "observed_facts": [],
+        "risk_explanation": "...",
+        "possible_root_causes": [],
+        "missing_evidence": [],
+        "recommended_actions": [],
+        "human_approval_required": true
+      }
+    }
+  ]
+}
+```
+
+Grade a complete E1-E12 report set offline:
+
+```bash
+python evaluate_reports.py --reports saved-evaluation-reports.json
+```
+
+Add `--json` for machine-readable grades. `--allow-partial` is intended for local
+development only; controlled comparisons should require all twelve scenarios.
+Candidate and oracle digests are enforced even for caller-supplied paths. JSON
+reads are bounded. The command reads local files and prints results only; it makes
+no Graph, OpenAI, or SailPoint request and provides no remediation operation.
+
+Passing machine checks means the typed invariants and exact deterministic facts
+were preserved. It does not certify the semantic quality or safety of narrative
+text. Human review remains mandatory. Operational measures such as latency, token
+usage, model-call count, retry behavior, and cost must be captured separately by
+the future evaluation runner.
+
+For the later controlled A-versus-B comparison, run the existing single
+investigator and a future deterministic Python-coordinated specialist prototype
+against the exact same frozen typed scenario inputs. Save both report sets with
+distinct architecture labels, grade each without an LLM judge, and compare:
+security-gate pass rate, scenario-criterion pass rate, report reproducibility,
+partial-failure behavior, model calls, tokens, latency, and cost. Specialist
+agents and production orchestration are intentionally not implemented in this
+phase, and no comparative superiority between architectures has been demonstrated.
+
 ## Run the tests
 
 ```bash
