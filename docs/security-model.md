@@ -262,16 +262,36 @@ collect, record, or enforce a completed approval decision; the typed flag is a
 requirement, not proof that review occurred. The lab does not provide an approval
 workflow, ticketing integration, or remediation mechanism.
 
-## Publication limitations
+## Reproducible offline validation
 
-Before public release, the repository still requires a complete historical Git
-secret and identifier review. Replacing identifiers in the current
-`.env.example` does not remove earlier values from Git history. Durable audit
-storage, CI, locked dependencies, `LICENSE`, and `SECURITY.md` are deferred
-publication work. The implemented offline end-to-end simulation exercises
-production authorization, tools, audit ordering, completeness, and report
-finalization, but its Graph transport and model runner are simulated and do not
-validate real provider behavior.
+Python 3.13 is the supported and tested environment. The complete dependency
+graph is version-pinned with SHA-256 hashes, and the GitHub Actions workflow uses
+read-only repository permissions. Test and demonstration steps receive no
+Microsoft, OpenAI, or SailPoint credentials; checkout uses a read-only GitHub
+token that is not persisted.
+
+The workflow runs the complete mocked and synthetic test suite plus both offline
+demonstrations. Invalid proxy settings and fresh-process network-denial tests are
+defense-in-depth controls, not OS-level isolation. A GitHub-hosted runner remains
+network-capable while installing dependencies and executing the workflow.
+
+## Publication and operational limitations
+
+The project remains a prototype and makes no production-readiness claim. Its
+SailPoint identity and provisioning evidence is MOCK/SYNTHETIC, no real-world
+termination is verified, and no automatic remediation or deployed human-approval
+workflow exists. Audit delivery confirms only a process-local write and flush; it
+is not durably guaranteed or tamper-evident. The end-to-end offline simulation
+exercises production authorization, tools, audit ordering, completeness, and
+report finalization, but its Graph transport and model runner are simulated and
+do not validate real provider behavior.
+
+The repository remains private. Reachable history still contains personal
+commit-author email metadata and earlier genuine lab tenant/client identifiers,
+and current code and tests still contain a genuine lab tenant domain. Those items
+require separately authorized remediation and a fresh-clone review before public
+release. See the intended [security reporting policy](../SECURITY.md); GitHub
+private vulnerability reporting must still be enabled and verified.
 
 See [Architecture](architecture.md), [Data provenance](data-provenance.md), and
 [Architectural decisions](decisions.md).

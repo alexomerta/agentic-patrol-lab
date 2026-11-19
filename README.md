@@ -264,25 +264,43 @@ update followed by the complete clean-environment validation.
 The `Offline CI` GitHub Actions workflow runs on Python 3.13 and Ubuntu 24.04.
 It installs only the hash-locked packages, checks dependency consistency,
 compiles tracked Python files, runs the complete offline suite, and validates
-both modes of both offline demonstrations. It provides no cloud credentials,
-uses read-only repository permissions, persists no checkout credential, and
-uploads no artifacts.
+both modes of both offline demonstrations. Test and demo steps receive no
+Microsoft, OpenAI, or SailPoint credentials. The workflow uses a read-only GitHub
+token for checkout and does not persist it. It uploads no artifacts.
 
 During tests and demonstrations, invalid proxy settings provide defense in
 depth against accidental HTTP access. The existing fresh-process network guards
 remain the stronger application-level regression check. A GitHub-hosted runner
 is still network-capable and is not an OS-level network sandbox.
 
+## Copyright and permitted use
+
+Copyright © 2026 Alex Garcia. All rights reserved.
+
+Agentic Patrol is proprietary, source-available portfolio software and is not
+open source. See [COPYRIGHT.md](COPYRIGHT.md) for the complete notice and
+permitted-use terms. External contributions are not currently accepted.
+
+## Security reporting
+
+See [SECURITY.md](SECURITY.md) for the vulnerability-reporting policy. GitHub
+private vulnerability reporting is the intended channel once it has been enabled
+and verified. Do not disclose sensitive vulnerabilities through public issues,
+pull requests, or discussions.
+
 ## Publication status and deferred work
 
 This milestone documents implemented behavior; it does not claim production
 readiness. Publication tasks intentionally deferred to later work include:
 
-- `LICENSE` and `SECURITY.md` files;
+- enabling and verifying GitHub private vulnerability reporting;
 - durable acknowledged audit transport;
 - final disposition of historical identifiers and secret-scan findings; and
 - final repository-visibility and release checks.
 
-Replacing current configuration examples with placeholders does not remove any
-identifier that may exist in Git history. Publication decisions from the
-historical review remain required before release.
+The repository remains private. Reachable history still contains personal
+commit-author email metadata and earlier genuine lab tenant/client identifiers;
+current code and tests still contain a genuine lab tenant domain. Replacing
+current configuration examples with placeholders does not remove those values.
+A separately authorized history-remediation and fresh-clone review remain
+required before any public release.
