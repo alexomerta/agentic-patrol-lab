@@ -286,12 +286,15 @@ exercises production authorization, tools, audit ordering, completeness, and
 report finalization, but its Graph transport and model runner are simulated and
 do not validate real provider behavior.
 
-The repository remains private. Reachable history still contains personal
-commit-author email metadata and earlier genuine lab tenant/client identifiers,
-and current code and tests still contain a genuine lab tenant domain. Those items
-require separately authorized remediation and a fresh-clone review before public
-release. See the intended [security reporting policy](../SECURITY.md); GitHub
-private vulnerability reporting must still be enabled and verified.
+The repository remains private. Current tracked source uses the non-routable
+synthetic identity `jdoe@example.invalid`; it no longer contains the former
+genuine tenant domain in current source or tests. Reachable historical commits
+still contain that former domain and genuine lab tenant/client identifiers, and
+historical commit metadata still contains a personal author/committer email.
+Current-source sanitization does not remove historical data. Separately authorized
+history remediation and independent fresh-clone scanning remain required before
+public release. See the intended [security reporting policy](../SECURITY.md);
+GitHub private vulnerability reporting must still be enabled and verified.
 
 See [Architecture](architecture.md), [Data provenance](data-provenance.md), and
 [Architectural decisions](decisions.md).

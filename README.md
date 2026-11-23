@@ -17,8 +17,9 @@ remediation.
 
 Agentic Patrol addresses that problem in two stages:
 
-1. A deterministic rule correlates a local MOCK SailPoint identity with a live
-   Microsoft Entra inventory and creates a structured finding.
+1. A deterministic rule attempts to correlate a local MOCK SailPoint identity
+   with a live Microsoft Entra inventory by exact normalized UPN and creates a
+   structured finding.
 2. One OpenAI Agents SDK investigator can refresh narrowly scoped evidence through
    three read-only, finding-bound tools. Application code validates authorization,
    tracks evidence completeness, creates the authoritative observed facts, and
@@ -52,6 +53,12 @@ Agentic Patrol addresses that problem in two stages:
 | Provisioning history | Local JSON fixture | MOCK/SYNTHETIC; no SailPoint connection |
 | Observed facts in the final report | Application code | Deterministically derived from validated typed evidence |
 | Risk narrative and recommendations | AI model | Advisory and subject to human review |
+
+The checked-in MOCK identity uses `jdoe@example.invalid`. The `.invalid` domain is
+intentionally non-routable, so this identity cannot match a real Microsoft Entra
+account. Real Graph inventory remains available to the live inventory and
+detection commands, but a live detector run with the checked-in identity will
+normally produce a missing-match result rather than `confirmed_rule_match`.
 
 `confirmed_rule_match` means that the detector matched its rule against simulated
 lifecycle evidence and an Entra account snapshot. It does **not** prove an actual
@@ -139,8 +146,14 @@ python detect_lifecycle_risk.py
 python detect_lifecycle_risk.py --json > findings.json
 ```
 
-This command reads live Entra inventory and local MOCK SailPoint identities. It
-detects only; it never changes an account or access assignment.
+This command reads real, read-only Microsoft Graph inventory from the authorized
+lab tenant and compares it with local MOCK SailPoint identities. The checked-in
+`jdoe@example.invalid` identity is deliberately non-routable and cannot match a
+real Entra account, so the unmodified detector will normally emit a missing-match
+finding rather than `confirmed_rule_match`. A live match would require a
+separately authorized private identity mapping, which is not currently
+implemented. The command detects only; it never changes an account or access
+assignment.
 
 ### Live investigation
 
@@ -298,9 +311,11 @@ readiness. Publication tasks intentionally deferred to later work include:
 - final disposition of historical identifiers and secret-scan findings; and
 - final repository-visibility and release checks.
 
-The repository remains private. Reachable history still contains personal
-commit-author email metadata and earlier genuine lab tenant/client identifiers;
-current code and tests still contain a genuine lab tenant domain. Replacing
-current configuration examples with placeholders does not remove those values.
-A separately authorized history-remediation and fresh-clone review remain
-required before any public release.
+The repository remains private. Current tracked source uses the non-routable
+synthetic identity `jdoe@example.invalid`; it no longer contains the former
+genuine tenant domain in current source or tests. Reachable historical commits
+still contain that former domain and genuine lab tenant/client identifiers, and
+historical commit metadata still contains a personal author/committer email.
+Current-source sanitization does not remove historical data. Separately authorized
+history remediation and independent fresh-clone scanning remain required before
+any public release.
