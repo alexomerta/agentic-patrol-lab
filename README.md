@@ -1,9 +1,26 @@
 # Agentic Patrol
 
-Agentic Patrol is a portfolio lab for investigating identity lifecycle risk with
-deterministic controls around an AI-assisted workflow. It combines live,
-read-only Microsoft Entra evidence with explicitly synthetic SailPoint data and
-produces a typed, advisory investigation report.
+[![Offline CI](https://github.com/alexomerta/agentic-patrol-lab/actions/workflows/offline-ci.yml/badge.svg?branch=main)](https://github.com/alexomerta/agentic-patrol-lab/actions/workflows/offline-ci.yml)
+[![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-177%20passed%20%7C%2096%20subtests-brightgreen)](#run-the-offline-tests)
+[![Microsoft Graph](https://img.shields.io/badge/Microsoft%20Graph-read--only-0078D4?logo=microsoft&logoColor=white)](#security-boundaries)
+[![Proprietary](https://img.shields.io/badge/license-proprietary-lightgrey)](COPYRIGHT.md)
+
+**A security-focused IAM investigation lab that places deterministic
+authorization, evidence provenance, and fail-closed controls around an
+AI-assisted workflow.**
+
+Identity offboarding failures are both common and high impact: a lifecycle
+source can say that a person is terminated while the corresponding directory
+account remains enabled. Agentic Patrol demonstrates how to investigate that
+condition without allowing an AI model to choose identities, establish
+authoritative facts, or execute remediation.
+
+The project combines delegated, read-only Microsoft Graph access with explicitly
+MOCK SailPoint lifecycle data. Deterministic application code controls identity
+binding, evidence retrieval, audit delivery, completeness, and final observed
+facts; one OpenAI Agents SDK investigator contributes advisory risk analysis and
+recommended next steps.
 
 The current implementation is a security-focused prototype, not a production
 IAM platform. It cannot modify users, groups, roles, credentials, or access.
@@ -40,7 +57,29 @@ Agentic Patrol addresses that problem in two stages:
 - Fail-closed evidence completeness and application-generated observed facts.
 - A tool-less, network-free report-format demonstration and a separate frozen
   offline evaluation foundation.
-- Mocked and synthetic automated tests that require no paid API calls.
+- A network-free end-to-end simulation that exercises the production
+  investigator and all three evidence tools without cloud credentials or a live
+  model.
+- **177 passing tests and 96 passing subtests**, using mocked and synthetic
+  dependencies with no paid API calls.
+
+## Run the full investigation offline
+
+After the one-time [Quick start](#quick-start), the most complete demonstration
+is one command:
+
+```bash
+python offline_investigation_demo.py
+```
+
+Add `--json` for machine-readable report output. This deterministic,
+network-free simulation uses the real production `IdentityInvestigator`, all
+three real finding-bound tools, the local synthetic provisioning fixture, and
+the real completeness and report-finalization controls. Its Graph transport is
+in memory and its runner is scripted: it is **not** a live Microsoft Graph or
+LLM execution. See [End-to-end offline investigation
+simulation](#end-to-end-offline-investigation-simulation) for the exact
+boundaries.
 
 ## Data provenance at a glance
 
@@ -69,30 +108,40 @@ See [Data provenance](docs/data-provenance.md) for the complete matrix.
 
 ## Architecture summary
 
-```text
-Live Entra inventory + local MOCK identity
-                    |
-                    v
-         deterministic detector
-                    |
-                    v
-          structured saved finding
-                    |
-                    v
- validation + registry authorization
-                    |
-                    v
- one investigator + three bound read-only tools
-                    |
-         +----------+----------+
-         |                     |
- sanitized audit      typed evidence state
-                               |
-                               v
- application facts + advisory model narrative
-                               |
-                               v
-       report requiring human review and approval
+```mermaid
+flowchart TB
+    subgraph Detection["1. Deterministic detection"]
+        GraphInventory["Microsoft Graph inventory<br/>delegated and read-only"] --> Rule["AISL-ENTRA-001 rule<br/>exact normalized-UPN correlation"]
+        Registry["Local MOCK SailPoint registry"] --> Rule
+        Rule --> Finding["Structured saved finding"]
+    end
+
+    subgraph Investigation["2. Finding-bound investigation"]
+        Finding --> Authorization["Bounded parsing + registry authorization"]
+        Authorization --> Agent["One Agents SDK investigator<br/>no handoffs or remediation"]
+        Agent -. invokes .-> Status["Entra account-status tool"]
+        Agent -. invokes .-> Groups["Direct-group-count tool"]
+        Agent -. invokes .-> History["Synthetic provisioning-history tool"]
+        Status --> GraphEvidence["Minimized typed Graph evidence"]
+        Groups --> GraphEvidence
+        History --> SyntheticEvidence["Minimized typed synthetic evidence"]
+        GraphEvidence --> Prepared["Prepared evidence outcome"]
+        SyntheticEvidence --> Prepared
+        Prepared --> Audit["Sanitized process-local audit delivery"]
+        Audit --> Accepted["Accept + cache + track completeness"]
+        Accepted -. minimized tool result .-> Agent
+        Accepted --> Facts["Application-owned observed facts"]
+        Agent --> Narrative["Advisory model narrative"]
+        Facts --> Report["Validated typed report"]
+        Narrative --> Report
+        Report --> Review["Human review and approval required"]
+    end
+
+    subgraph Offline["Separate network-free end-to-end simulation"]
+        Scripted["Scripted runner<br/>not a live LLM"] --> OfflinePath["Production IdentityInvestigator + real tools"]
+        MemoryGraph["In-memory Graph transport"] --> OfflinePath
+        LocalFixture["Local synthetic fixture"] --> OfflinePath
+    end
 ```
 
 Detection and investigation are separate CLI stages. Saved findings are treated
@@ -297,25 +346,24 @@ permitted-use terms. External contributions are not currently accepted.
 ## Security reporting
 
 See [SECURITY.md](SECURITY.md) for the vulnerability-reporting policy. GitHub
-private vulnerability reporting is the intended channel once it has been enabled
-and verified. Do not disclose sensitive vulnerabilities through public issues,
-pull requests, or discussions.
+private vulnerability reporting is enabled; use the repository's **Security**
+tab and select **Report a vulnerability**. Do not disclose sensitive
+vulnerabilities through public issues, pull requests, or discussions.
 
-## Publication status and deferred work
+## Release status and limitations
 
-This milestone documents implemented behavior; it does not claim production
-readiness. Publication tasks intentionally deferred to later work include:
+Agentic Patrol v1.0 is publicly viewable as proprietary, source-available
+portfolio software. It is not open source and makes no production-readiness
+claim.
 
-- enabling and verifying GitHub private vulnerability reporting;
-- durable acknowledged audit transport;
-- final disposition of historical identifiers and secret-scan findings; and
-- final repository-visibility and release checks.
+Before publication, the repository's reachable 14-commit history was rewritten
+to remove the identified lab-specific tenant values and personal commit email
+from the publication-intended history. A fresh clone was independently checked
+for the approved history shape, current tree, normalized metadata, protected
+historical values, and redacted Gitleaks results. Private vulnerability reporting
+is enabled.
 
-The repository remains private. Current tracked source uses the non-routable
-synthetic identity `jdoe@example.invalid`; it no longer contains the former
-genuine tenant domain in current source or tests. Reachable historical commits
-still contain that former domain and genuine lab tenant/client identifiers, and
-historical commit metadata still contains a personal author/committer email.
-Current-source sanitization does not remove historical data. Separately authorized
-history remediation and independent fresh-clone scanning remain required before
-any public release.
+These publication checks do not turn the prototype into a production IAM
+service, prove erasure from third-party caches or prior private copies, or provide
+durable audit retention. The technical and operational limitations documented
+above remain in force.

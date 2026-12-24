@@ -13,14 +13,12 @@ deployed human-approval workflow.
 
 ## Reporting a vulnerability
 
-GitHub private vulnerability reporting is the intended reporting channel once it
-has been enabled and verified for this repository. When that option is available,
-use the repository's **Security** tab and select **Report a vulnerability**.
+GitHub private vulnerability reporting is enabled for this repository. Use the
+repository's **Security** tab and select **Report a vulnerability**.
 
 Do not disclose sensitive vulnerabilities through a public issue, pull request,
-or discussion. If private vulnerability reporting is unavailable, withhold
-sensitive details until the repository owner has configured a private reporting
-channel.
+or discussion. If the private reporting control is unexpectedly unavailable,
+withhold sensitive details rather than posting them publicly.
 
 A useful report should include:
 
